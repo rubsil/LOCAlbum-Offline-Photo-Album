@@ -130,8 +130,8 @@ button.active{background:var(--accent); color:#071018; font-weight:700}
   flex-shrink:0;
 }
 
-#filterBar button.active{ background:rgba(255,255,255,.18) }
-#filterBar button:hover{  background:rgba(255,255,255,.10) }
+#filterBar button.active{ background:var(--accent); color:#071018 }
+#filterBar button:not(.active):hover{  background:rgba(255,255,255,.10) }
 
 #onThisDayBanner{
   display:none;
@@ -245,6 +245,10 @@ main.viewer{
 .thumb.active{background:rgba(255,255,255,.12)}
 .thumb img,.thumb video{width:114px;height:80px;object-fit:cover;border-radius:6px;flex:0 0 auto;display:block;vertical-align:top; transition: transform 0.2s ease-out;}
 .thumb:hover img, .thumb:hover video{transform: scale(1.04);} /* Efeito de aproximação premium ao passar o rato */
+/* Ficheiro sem miniatura que o browser nao sabe mostrar: quadrado com o tipo (ex: AVI) */
+.noThumb{display:flex;align-items:center;justify-content:center;width:114px;height:80px;border-radius:6px;background:rgba(255,255,255,.08);color:var(--muted);font-size:13px;font-weight:600}
+.otdCard .noThumb{width:100%;height:120px}
+#ph{position:relative;z-index:2;padding:0 24px;text-align:center;pointer-events:none}
 .thumb .date{font-size:12px;color:var(--muted);white-space:nowrap}
 .thumb .videoIcon{position:absolute;left:6px;bottom:8px;font-size:22px;color:#fff;text-shadow:0 0 3px rgba(0,0,0,.8);pointer-events:none}
 
@@ -381,6 +385,7 @@ body.show-arrows .arrow{opacity:0.35;pointer-events:auto}
   .controls-row{flex-wrap:wrap;gap:6px}
   .controls button{padding:6px 10px;font-size:13px}
   .titulo-brilhante{font-size:32px}
+  .footer{padding-right:76px}   /* espaco para as bandeiras da lingua */
 }
 
 /* Separador de dias */
@@ -663,7 +668,9 @@ const STR = {
     openOrig:"⬇️ Original",
     openOrigTitle:"Abrir o original numa aba nova (para guardar ou partilhar)",
     cntAll:"fotos/vídeos", cntPhotos:"fotos", cntVideos:"vídeos",
-    cntAll1:"foto/vídeo", cntPhotos1:"foto", cntVideos1:"vídeo"
+    cntAll1:"foto/vídeo", cntPhotos1:"foto", cntVideos1:"vídeo",
+    empty:"Nenhum conteúdo encontrado para este filtro.",
+    unsupported:"😕 O navegador não consegue mostrar este ficheiro (.{ext}). Usa o botão ⬇️ Original para o abrir no computador."
   },
   en:{
     choose:"👋 Pick a year and month to begin.",
@@ -685,12 +692,21 @@ const STR = {
     openOrig:"⬇️ Original",
     openOrigTitle:"Open the original in a new tab (to save or share it)",
     cntAll:"photos/videos", cntPhotos:"photos", cntVideos:"videos",
-    cntAll1:"photo/video", cntPhotos1:"photo", cntVideos1:"video"
+    cntAll1:"photo/video", cntPhotos1:"photo", cntVideos1:"video",
+    empty:"No content found for this filter.",
+    unsupported:"😕 Your browser can't show this file (.{ext}). Use the ⬇️ Original button to open it on your computer."
   }
 };
 
 document.title = (typeof CONFIG!=='undefined' && CONFIG.pageTitle) ? CONFIG.pageTitle : "Offline Photo Album";
 const BIRTHDATE = (typeof CONFIG!=='undefined' && CONFIG.birthdate ? CONFIG.birthdate : "").trim();
+
+// Guardar preferencias sem nunca partir o album: ha browsers que bloqueiam a memoria
+// local (localStorage) e, sem isto, o album abria vazio
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch(e) { return null; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch(e) {} }
+};
 
 // ===== Themes =====
 const themes = {
@@ -739,13 +755,13 @@ let thumbMap = new Map();
 let activeThumbEl = null;
 let currentYear=null, currentMonth=null;
 let otdMatches = [];
-let Lang = localStorage.getItem('album_lang') || (typeof CONFIG!=='undefined' ? (CONFIG.language||'pt') : 'pt');
+let Lang = store.get('album_lang') || (typeof CONFIG!=='undefined' ? (CONFIG.language||'pt') : 'pt');
 
 /* ===== Apresentacao aleatoria ===== */
 // Baralha todas as fotos (respeitando o filtro Tudo/Fotos/Videos) e mostra-as
 // por essa ordem, sem repetir nenhuma ate passar por todas.
 let shuffleOn = false;
-try { shuffleOn = localStorage.getItem('album_shuffle') === '1'; } catch(e) {}
+shuffleOn = store.get('album_shuffle') === '1';
 let shuffleQueue = [];
 function nextRandom(){
   const filtered = getFilteredFlat();
@@ -766,7 +782,7 @@ function advanceSS(){ if(shuffleOn) nextRandom(); else nextGlobal(); }
 function setShuffle(on){
   shuffleOn = !!on;
   shuffleQueue = [];
-  try { localStorage.setItem('album_shuffle', shuffleOn ? '1' : '0'); } catch(e) {}
+  store.set('album_shuffle', shuffleOn ? '1' : '0');
   [shuffleBtn, fsShuffleBtn].forEach(b => { if(b) b.classList.toggle('active', shuffleOn); });
 }
 
@@ -832,7 +848,16 @@ function applyGradient(name){
     headline.style.backgroundSize='200% auto';
     headline.style.animation='brilhoSuave 6s linear infinite';
   }
-  localStorage.setItem('album_gradient', name);
+  store.set('album_gradient', name);
+}
+
+/* Mensagem no centro do ecra: 'choose' (inicio), 'empty' (filtro vazio),
+   'unsupported' (o browser nao abre o ficheiro) ou null (nada) */
+let phMode = 'choose', phExt = '';
+function setPh(mode, ext){
+  phMode = mode; phExt = ext || '';
+  ph.style.display = mode ? 'block' : 'none';
+  if(mode) ph.textContent = (STR[Lang] || STR.pt)[mode].replace('{ext}', phExt);
 }
 
 /* Em ecras pequenos (telemovel) nao ha teclado: esconder "(F)" e "(espaço)" */
@@ -850,14 +875,14 @@ function setTexts(){
   document.getElementById('gradLbl').textContent  = T.gradient;
 
   document.getElementById('fullscreen').textContent = kl(T.fullscreen);
-  document.getElementById('slideshow').textContent = kl(timer ? T.stop : T.start);
-  fsToggle.textContent = kl(timer ? T.stop : T.start);
+  document.getElementById('slideshow').textContent = kl(ssRunning() ? T.stop : T.start);
+  fsToggle.textContent = kl(ssRunning() ? T.stop : T.start);
 
   document.getElementById('fltAll').textContent    = T.all;
   document.getElementById('fltPhotos').textContent = T.photos;
   document.getElementById('fltVideos').textContent = T.videos;
 
-  ph.textContent = T.choose;
+  if(phMode) setPh(phMode, phExt);
 
   const by = `${T.by} ${(CONFIG&&CONFIG.author)||'Rúben Silva'} • ${(CONFIG&&CONFIG.projectName)||'LOCALBUM'}`
              + ((CONFIG&&CONFIG.donateURL)?` • ${T.donate}: ${CONFIG.donateURL}`:'');
@@ -928,7 +953,10 @@ function ageStr(iso){
   if(!BIRTHDATE) return '';
   const datePart=(iso||'').split(' ')[0];  const p=datePart.split('-');   const d=new Date(+p[0],+p[1]-1,+p[2]);
   if(isNaN(d)) return '';
-  const bd=new Date(BIRTHDATE); 
+  // Ler a data como dia local: new Date("AAAA-MM-DD") e meia-noite UTC, e nos
+  // Acores no inverno (UTC-1) isso ainda e o dia anterior.
+  const b=parseDateSafe(BIRTHDATE); if(!b) return '';
+  const bd=new Date(b.y,b.m-1,b.d);
   if(isNaN(bd) || d<bd) return '';
 
   let y = d.getFullYear() - bd.getFullYear();
@@ -938,7 +966,7 @@ function ageStr(iso){
 
   if (Lang === 'pt') {
     if (y === 0 && m === 0) {
-      const days = Math.floor((d - bd) / 86400000);
+      const days = Math.round((d - bd) / 86400000);
       return `${days} dia${days !== 1 ? 's' : ''}`;
     }
     if (y === 0) return `${m} ${m === 1 ? 'mês' : 'meses'}`;
@@ -947,7 +975,7 @@ function ageStr(iso){
   }
 
   if(y===0 && m===0){
-    const days = Math.floor((d-bd)/86400000);
+    const days = Math.round((d-bd)/86400000);
     return `${days} day${days!==1?'s':''}`;
   }
   if(y===0) return `${m} month${m!==1?'s':''}`;
@@ -960,8 +988,15 @@ function ageStr(iso){
 // deixava de abrir no visualizador grande.
 function encPath(p){ return String(p||'').split('/').map(encodeURIComponent).join('/'); }
 
+// O botao "Original" abre mesmo o original: das fotos HEIC/TIFF o album mostra uma copia
+// JPG (Album/Converted). Na pasta sem data nao se sabe o caminho, por isso fica a copia.
+function origPath(it){
+  return (it.src.startsWith('Album/Converted/') && it.year !== '9999')
+    ? `Album/Fotos/${it.year}/${it.month}/${it.name}` : it.src;
+}
+
 const VIDEO_EXTS = [
-    "mp4", "mov", "webm", "mkv", "avi", "mts", "m2ts", "3gp", "hevc", "mpg", "mpeg", "m4v"
+    "mp4", "mov", "webm", "mkv", "avi", "mts", "m2ts", "3gp", "hevc", "mpg", "mpeg", "m4v", "wmv"
 ];
 
 let currentFilter = "all";
@@ -975,11 +1010,19 @@ function matchFilterByName(name, filter = currentFilter) {
   return true;
 }
 
+// Compara as datas como texto (AAAA-MM-DD HH:MM:SS). Com new Date(), uma foto so com
+// data (WhatsApp) era lida em UTC e, nos Acores no inverno ou no Brasil, ia parar ao
+// dia anterior: a ordem saia trocada e o mesmo dia aparecia repetido na lista.
+function cmpDate(a, b) {
+    const x = a.date || '', y = b.date || '';
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
 function ecoOrder(a, b) {
     const pa = parseInt(a.name.split(" - ")[0]) || 0;
     const pb = parseInt(b.name.split(" - ")[0]) || 0;
     if (pa !== pb) return pa - pb;
-    return new Date(a.date) - new Date(b.date);
+    return cmpDate(a, b);
 }
 
 function buildFlat() {
@@ -992,7 +1035,7 @@ function buildFlat() {
             if (m.toLowerCase() === "ecografias") {
                 items.sort(ecoOrder);
             } else {
-                items.sort((a, b) => new Date(a.date) - new Date(b.date));
+                items.sort(cmpDate);
             }
             items.forEach(it => {
                 flatList.push({
@@ -1001,7 +1044,8 @@ function buildFlat() {
   		  name: it.name,
   		  date: it.date,
   		  src: it.src || it.path || '',
-                  thumb: it.thumb || it.src || it.path || ''
+                  // video sem miniatura: fica vazio (um <img> nao sabe mostrar um video)
+                  thumb: it.thumb || (matchFilterByName(it.name, 'videos') ? '' : (it.src || it.path || ''))
 		});
             });
         });
@@ -1046,6 +1090,12 @@ function getFilteredYears(){
   return out;
 }
 
+// Muitos anos ou ecra pequeno: a barra anda ate ao botao ativo, para ele ficar a vista
+function showActiveBtn(bar){
+  const b = bar.querySelector('.active');
+  if(b) b.scrollIntoView({ block:'nearest', inline:'nearest' });
+}
+
 function renderYears(){
   yearsEl.innerHTML='';
   if (typeof manifest === 'undefined') return;
@@ -1072,10 +1122,13 @@ function renderYears(){
         yearsEl.querySelectorAll('button').forEach(b=>b.classList.remove('active'));
         btn.classList.add('active');
         renderMonths(y);
+        // o mes marcado tambem existe neste ano: mostrar logo as fotos dele
+        if(currentMonth) renderThumbs(y, currentMonth);
       };
     }
     yearsEl.appendChild(btn);
   });
+  showActiveBtn(yearsEl);
 
   if(currentYear && !validYears.includes(currentYear)){
     currentYear=null; currentMonth=null;
@@ -1096,7 +1149,7 @@ function getFilteredMonths(y){
   });
 
   const idxEco = out.findIndex(mm=>mm.toLowerCase()==='ecografias');
-  if(idxEco>-1){ out.splice(idxEco,1); out.unshift('Ecografias'); }
+  if(idxEco>-1) out.unshift(out.splice(idxEco,1)[0]);
 
   return out;
 }
@@ -1108,7 +1161,7 @@ function renderMonths(y){
   const allMonths   = Object.keys(manifest[y] || {}).sort(monthOrder);
 
   const idxEco = allMonths.findIndex(m=>m.toLowerCase()==='ecografias');
-  if(idxEco>-1){ allMonths.splice(idxEco,1); allMonths.unshift('Ecografias'); }
+  if(idxEco>-1) allMonths.unshift(allMonths.splice(idxEco,1)[0]);
 
   allMonths.forEach(m=>{
     const btn=document.createElement('button');
@@ -1132,6 +1185,7 @@ function renderMonths(y){
     }
     monthsEl.appendChild(btn);
   });
+  showActiveBtn(monthsEl);
 
   if(currentMonth && !validMonths.includes(currentMonth)){
     currentMonth=null; thumbsEl.innerHTML='';
@@ -1172,10 +1226,7 @@ function setFilter(f){
     renderYears(); monthsEl.innerHTML = ''; thumbsEl.innerHTML = '';
     stage.querySelectorAll('img,video').forEach(n => n.remove());
     if (openOrigEl) openOrigEl.style.display = 'none';
-    if (ph) {
-      ph.style.display = 'block';
-      ph.textContent = Lang === 'pt' ? 'Nenhum conteúdo encontrado para este filtro.' : 'No content found for this filter.';
-    }
+    setPh('empty');
     metaEl.style.display = 'none'; ageEl.style.display = 'none'; counterEl.style.display = 'none';
     return;
   }
@@ -1255,14 +1306,11 @@ function renderThumbs(y, m) {
             }
             addThumbCard(y, m, it);
         });
+        markActiveThumb();
         return;
     }
 
-    list.sort((a, b) => {
-        const da = new Date((a.date||'').replace(' ','T'));
-        const db = new Date((b.date||'').replace(' ','T'));
-        return da - db;
-    });
+    list.sort(cmpDate);
 
 let lastDateOnly = "";
 
@@ -1279,29 +1327,51 @@ let lastDateOnly = "";
         }
         addThumbCard(y, m, it);
     });
+    markActiveThumb();
+}
+
+// Marca na lista a foto que esta aberta (e leva a lista ate la)
+function markActiveThumb(scroll) {
+    if (activeThumbEl) activeThumbEl.classList.remove('active');
+    activeThumbEl = null;
+    const it = flatList[curIdx];
+    // no inicio ainda nao ha nenhuma foto aberta
+    if (!it || !stage.querySelector('img,video')) return;
+    const card = thumbMap.get(`${it.year}|${it.month}|${it.name}`);
+    if (!card) return;
+    card.classList.add('active');
+    activeThumbEl = card;
+    if (scroll) card.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+}
+
+// Miniatura de uma foto/video. Se nao existir ou nao abrir, mostra o tipo do ficheiro
+// em vez do icone de imagem partida.
+function makeThumb(it) {
+    const isVideo = matchFilterByName(it.name, 'videos');
+    const el = document.createElement(isVideo && !it.thumb ? 'video' : 'img');
+    if (el.tagName === 'IMG') {
+        el.loading = 'lazy';
+        el.decoding = 'async';
+    } else {
+        el.muted = true;
+        el.preload = 'metadata';
+    }
+    el.onerror = () => {
+        const box = document.createElement('div');
+        box.className = 'noThumb';
+        box.textContent = it.name.split('.').pop().toUpperCase();
+        el.replaceWith(box);
+    };
+    el.src = encPath(it.thumb || it.src);
+    return el;
 }
 
 function addThumbCard(y, m, it) {
     const card = document.createElement('div');
     card.className = 'thumb';
 
-    const ext = it.name.split('.').pop().toLowerCase();
-    const isVideo = VIDEO_EXTS.includes(ext);
-    const hasThumb = !!it.thumb;
-
-const el = (isVideo && !hasThumb)
-        ? document.createElement('video')
-        : document.createElement('img');
-
-    el.src = (it.thumb || it.path).split('/').map(encodeURIComponent).join('/');
-
-    if (el.tagName === 'IMG') {
-        el.loading = 'lazy';
-        el.decoding = 'async';
-    } else if (el.tagName === 'VIDEO') {
-        el.muted = true;
-        el.preload = 'none';
-    }
+    const isVideo = matchFilterByName(it.name, 'videos');
+    const el = makeThumb(it);
 
 const mediaWrapper = document.createElement('div');
     mediaWrapper.style.cssText = 'position:relative;display:inline-block;font-size:0;';
@@ -1345,14 +1415,21 @@ function show(i){
     return;
   }
 
-  if(currentYear!==it.year){ currentYear=it.year; renderYears(); }
-  if(currentMonth!==it.month){ 
-    currentMonth=it.month; 
-    renderMonths(currentYear); 
-  }
+  // A apresentacao continua na foto seguinte, seja ela mudada pelo relogio, pelas setas
+  // ou por um clique (antes, saltar um video com a seta parava-a sem aviso)
+  const resume = ssRunning();
+  clearTimeout(timer); timer = null; ssWaitVideo = false;
+
+  const yearChanged = currentYear!==it.year, monthChanged = currentMonth!==it.month;
+  currentYear=it.year; currentMonth=it.month;
+  if(yearChanged) renderYears();
+  if(yearChanged || monthChanged) renderMonths(currentYear);
+  // A coluna das miniaturas acompanha a foto: ao mudar de mes (slideshow ou
+  // "Neste dia") continuava a mostrar as do mes anterior.
+  if(!thumbMap.has(`${it.year}|${it.month}|${it.name}`)) renderThumbs(it.year, it.month);
 
   stage.querySelectorAll('img,video').forEach(n=>n.remove());
-  if(ph) ph.style.display='none';
+  setPh(null);
   const bgBlurEl = document.getElementById('stageBgBlur');
     if (bgBlurEl) {
      bgBlurEl.style.backgroundImage = `url("${encPath(it.thumb || it.src)}")`;
@@ -1361,30 +1438,41 @@ function show(i){
   const isVideo = VIDEO_EXTS.includes(ext);
   const el = isVideo ? document.createElement('video') : document.createElement('img');
   el.src = encPath(it.src);
-  if(el.tagName==='VIDEO'){
-    const wasRunning=!!timer; if(wasRunning) stopSS();
+  const reveal=()=>el.classList.add('visible');
+  if(isVideo){
+    ssWaitVideo = resume;   // a apresentacao espera que o video acabe
     el.controls=true; el.playsInline=true; el.preload="metadata"; el.muted=false; el.autoplay=true;
-    el.onended=()=>{
-      if(wasRunning){
-        setTimeout(()=>startSS(), 300);
-      }
+    el.onloadedmetadata=reveal;
+    el.onloadeddata=()=>{
+      reveal();
+      // so tem som (ex: video HEVC do iPhone num browser que nao o suporta)
+      if(el.isConnected && !el.videoWidth) setPh('unsupported', ext);
     };
-    // Se o browser nao conseguir reproduzir o video (formato nao suportado,
-    // ex: alguns .MOV do iPhone), a apresentacao salta para o seguinte
-    // em vez de ficar parada aqui para sempre.
-    const myIdx = curIdx;
-    el.onerror=()=>{
-      if(wasRunning && curIdx===myIdx && el.isConnected){
-        setTimeout(()=>{ if(curIdx===myIdx && !timer){ startSS(); advanceSS(); } }, 1000);
-      }
-    };
+    el.onended=()=>{ if(ssWaitVideo && el.isConnected){ ssWaitVideo=false; armTimer(); } };
+  } else {
+    el.onload=reveal;
   }
-  el.onload=()=>el.classList.add('visible');
-  el.onloadeddata=()=>el.classList.add('visible');
+  // O browser nao consegue abrir (AVI, alguns HEIC/MOV...): dizer isso em vez de deixar
+  // o ecra vazio; a apresentacao salta para o seguinte ao fim de 1 segundo.
+  el.onerror=()=>{
+    if(!el.isConnected) return;
+    setPh('unsupported', ext);
+    if(ssWaitVideo){ ssWaitVideo=false; armTimer(1000); }
+  };
   if(!isVideo){ el.style.cursor='zoom-in'; el.onclick=()=>openZoom(it.src); }
   stage.appendChild(el);
+  // Na apresentacao, se o browser nao deixar tocar com som (iPhone/iPad), toca sem som
+  // em vez de ficar encravada neste video
+  if(ssWaitVideo){
+    const p = el.play();
+    if(p) p.catch(err=>{ if(err.name==='NotAllowedError' && el.isConnected){ el.muted=true; const q=el.play(); if(q) q.catch(()=>{}); } });
+  }
 
-  if(openOrigEl){ openOrigEl.href = encPath(it.src); openOrigEl.style.display = 'block'; }
+  // Com o zoom aberto, a foto ampliada acompanha as setas / o deslizar do dedo
+  const zoomEl = document.getElementById('zoomOverlay');
+  if(zoomEl.style.display==='flex'){ if(isVideo) zoomEl.style.display='none'; else openZoom(it.src); }
+
+  if(openOrigEl){ openOrigEl.href = encPath(origPath(it)); openOrigEl.style.display = 'block'; }
 
   const dateLabel = it.date ? fmtDate(it.date) : (Lang === 'pt' ? 'Sem data' : 'No date');
   metaEl.style.display='block'; metaEl.textContent=dateLabel;
@@ -1394,13 +1482,7 @@ function show(i){
   const pos=currentMonthList.findIndex(x=>x.name===it.name)+1;
   counterEl.style.display='block'; counterEl.textContent = currentMonthList.length ? `${pos}/${currentMonthList.length}` : '';
 
-if(activeThumbEl) activeThumbEl.classList.remove('active');
-  const thumbCard = thumbMap.get(`${it.year}|${it.month}|${it.name}`);
-  if(thumbCard) {
-    thumbCard.classList.add('active');
-    activeThumbEl = thumbCard;
-    thumbCard.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
-  }
+  markActiveThumb(true);
 
   const preloadByItem=(item)=>{
     if(!item) return;
@@ -1414,11 +1496,11 @@ if(activeThumbEl) activeThumbEl.classList.remove('active');
     preloadByItem(currentMonthList[(pIdx-1+currentMonthList.length)%currentMonthList.length]);
   }
 
-  localStorage.setItem('album_last_year', it.year);
-  localStorage.setItem('album_last_month', it.month);
-  localStorage.setItem('album_last_name', it.name);
+  store.set('album_last_year', it.year);
+  store.set('album_last_month', it.month);
+  store.set('album_last_name', it.name);
 
-  resetBar();
+  if(resume && !isVideo) armTimer(); else resetBar();
   checkOnThisDay();
 }
 
@@ -1432,47 +1514,57 @@ function nextGlobal(){
   if(idx !== undefined) show(idx);
 }
 
-function next(){
+// Setas: andam dentro do mes. Se acabaste de escolher outro ano/mes nos botoes,
+// comecam nesse mes (antes continuavam no mes da foto que estava aberta).
+function step(dir){
   const it = flatList[curIdx]; if(!it) return;
-  const list = monthListFiltered(it.year,it.month);
+  const y = currentYear || it.year, m = currentMonth || it.month;
+  const list = monthListFiltered(y, m);
   if(!list.length) return;
-  const pos = list.findIndex(x=>x.name===it.name);
-  const nxt = list[(pos+1)%list.length];
-  const idx = indexMap.get(`${nxt.year}|${nxt.month}|${nxt.name}`);
+  const same = it.year===y && it.month===m;
+  const pos  = same ? list.findIndex(x=>x.name===it.name) : (dir>0 ? -1 : 0);
+  const nxt  = list[(pos+dir+list.length)%list.length];
+  const idx  = indexMap.get(`${nxt.year}|${nxt.month}|${nxt.name}`);
   if(idx !== undefined) show(idx);
 }
-function prev(){
-  const it = flatList[curIdx]; if(!it) return;
-  const list = monthListFiltered(it.year,it.month);
-  if(!list.length) return;
-  const pos = list.findIndex(x=>x.name===it.name);
-  const prv = list[(pos-1+list.length)%list.length];
-  const idx = indexMap.get(`${prv.year}|${prv.month}|${prv.name}`);
-  if(idx !== undefined) show(idx);
-}
+function next(){ step(1); }
+function prev(){ step(-1); }
 
 function resetBar(){ bar.style.transition='none'; bar.style.width='0%'; void bar.offsetWidth; if(timer){ bar.style.transition=`width ${slideMs}ms linear`; setTimeout(()=>bar.style.width='100%',20); } }
+// timer = a contar o tempo de uma foto; ssWaitVideo = a espera que o video acabe
+let ssWaitVideo = false;
+function ssRunning(){ return !!timer || ssWaitVideo; }
+function armTimer(ms){
+  clearTimeout(timer);
+  const mine = timer = setTimeout(()=>{ advanceSS(); if(timer===mine) armTimer(); }, ms || slideMs);
+  resetBar();
+}
+function ssLabels(){
+  const T=STR[Lang]||STR.pt, on=ssRunning();
+  document.getElementById('slideshow').classList.toggle('active', on);
+  document.getElementById('slideshow').textContent=kl(on?T.stop:T.start); fsToggle.textContent=kl(on?T.stop:T.start);
+}
 function startSS(){
-  if(timer) return;
-  slideMs = document.fullscreenElement ? (+fsSpeed.value||4000) : (+speedSel.value||4000);
-  timer=setInterval(()=>{ advanceSS(); resetBar(); }, slideMs);
-  const T=STR[Lang]||STR.pt;
-  document.getElementById('slideshow').classList.add('active');
-  document.getElementById('slideshow').textContent=kl(T.stop); fsToggle.textContent=kl(T.stop); resetBar();
+  if(ssRunning()) return;
+  slideMs = +speedSel.value||4000;
+  const v = stage.querySelector('video');
+  if(v && !v.ended && !v.error){ ssWaitVideo=true; const p=v.play(); if(p) p.catch(()=>{}); }
+  else armTimer();
+  ssLabels();
 }
 function stopSS(){
-  if(!timer) return; clearInterval(timer); timer=null; bar.style.width='0%';
-  const T=STR[Lang]||STR.pt;
-  document.getElementById('slideshow').classList.remove('active');
-  document.getElementById('slideshow').textContent=kl(T.start); fsToggle.textContent=kl(T.start);
+  if(!ssRunning()) return;
+  clearTimeout(timer); timer=null; ssWaitVideo=false; bar.style.width='0%';
+  ssLabels();
 }
-function toggleSS(){ timer?stopSS():startSS(); }
+function toggleSS(){ ssRunning()?stopSS():startSS(); }
 document.getElementById('slideshow').onclick=toggleSS;
 
-function applyNewSpeed(){
-  slideMs = document.fullscreenElement ? (+fsSpeed.value||4000) : (+speedSel.value||4000);
-  if(timer){ clearInterval(timer); timer=setInterval(()=>{ advanceSS(); resetBar(); }, slideMs); }
-  resetBar();
+// As duas listas de velocidade (normal e ecra inteiro) andam sempre iguais
+function applyNewSpeed(e){
+  speedSel.value = fsSpeed.value = e.target.value;
+  slideMs = +e.target.value||4000;
+  if(timer) armTimer();
 }
 speedSel.onchange=applyNewSpeed; fsSpeed.onchange=applyNewSpeed;
 
@@ -1506,6 +1598,7 @@ document.addEventListener('mousemove',()=>{
   arrowTimer=setTimeout(()=>{document.body.classList.remove('show-arrows');},1800);
 });
 document.addEventListener('keydown',e=>{
+  if(e.ctrlKey || e.altKey || e.metaKey) return;   // Ctrl+F (procurar) nao e o F de ecra inteiro
   if(e.key==='ArrowRight') next();
   else if(e.key==='ArrowLeft') prev();
   else if(e.key===' '){ e.preventDefault(); toggleSS(); }
@@ -1555,15 +1648,19 @@ let swipedRecently = false;
   });
 })();
 
+// Le AAAA-MM-DD (com ou sem hora) e DD/MM/AAAA, com - / ou . a separar
 function parseDateSafe(dateStr){
   if(!dateStr || typeof dateStr !== "string") return null;
-  let m = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if(m) return { y:+m[1], m:+m[2], d:+m[3] };
-  m = dateStr.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if(m) return { y:+m[3], m:+m[2], d:+m[1] };
-  const d = new Date(dateStr);
-  if(isNaN(d)) return null;
-  return { y: d.getFullYear(), m: d.getMonth()+1, d: d.getDate() };
+  const s = dateStr.trim();
+  let y, mo, d, m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?:[ T].*)?$/);
+  if(m){ y=+m[1]; mo=+m[2]; d=+m[3]; }
+  else {
+    m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})$/);
+    if(!m) return null;
+    y=+m[3]; mo=+m[2]; d=+m[1];
+  }
+  const t = new Date(y, mo-1, d);
+  return (t.getMonth()===mo-1 && t.getDate()===d) ? { y, m:mo, d } : null;
 }
 
 /* ===== Neste dia ===== */
@@ -1585,7 +1682,7 @@ function checkOnThisDay(){
 const dayKey = `${String(currentDate.m).padStart(2,'0')}-${String(currentDate.d).padStart(2,'0')}`;
   const matches = (dateMatchMap.get(dayKey) || [])
     .map(i => flatList[i])
-    .filter(x => { const dt = parseDateSafe(x.date); return dt && dt.y !== currentDate.y; });
+    .filter(x => { const dt = parseDateSafe(x.date); return dt && dt.y !== currentDate.y && matchFilterByName(x.name); });
 
   otdMatches = matches;
   const banner = document.getElementById('onThisDayBanner');
@@ -1636,20 +1733,8 @@ function openOnThisDay(){
           const card = document.createElement('div');
           card.className = 'otdCard';
 
-          const ext = it.name.split('.').pop().toLowerCase();
-          const isVideo = VIDEO_EXTS.includes(ext);
-const hasThumb = !!it.thumb;
-      const media = document.createElement((isVideo && !hasThumb) ? 'video' : 'img');
-
-      const src = it.thumb || it.src || it.path || '';
-      media.src = src.split('/').map(encodeURIComponent).join('/');
-
-      if(media.tagName === 'VIDEO'){
-        media.muted = true;
-        media.preload = 'none';
-      } else {
-        media.loading = 'lazy';
-      }
+          const isVideo = matchFilterByName(it.name, 'videos');
+          const media = makeThumb(it);
 
           const date = document.createElement('div');
           date.className = 'otdDate';
@@ -1671,10 +1756,6 @@ const hasThumb = !!it.thumb;
           card.appendChild(date);
           card.onclick = () => {
             closeOnThisDay();
-            currentYear = it.year;
-            currentMonth = it.month;
-            renderYears();
-            renderMonths(it.year);
             const idx = indexMap.get(`${it.year}|${it.month}|${it.name}`);
             if(idx !== undefined) show(idx);
           };
@@ -1717,16 +1798,15 @@ function init(){
   document.getElementById('headline').title = name;
 
   paintSelectOptions();
-  applyTheme(localStorage.getItem('album_theme') || (CONFIG&&CONFIG.theme) || 'dark');
-  themeSel.value = localStorage.getItem('album_theme') || 'dark';
-  themeSel.onchange=e=>{ applyTheme(e.target.value); localStorage.setItem('album_theme', e.target.value); };
+  applyTheme(store.get('album_theme') || (CONFIG&&CONFIG.theme) || 'dark');
+  themeSel.onchange=e=>{ applyTheme(e.target.value); store.set('album_theme', e.target.value); };
 
-  applyGradient(localStorage.getItem('album_gradient') || 'pink');
+  applyGradient(store.get('album_gradient') || 'pink');
   grad.onchange=e=>applyGradient(e.target.value);
 
   langToggle.onclick=()=>{ 
     Lang=(Lang==='pt'?'en':'pt'); 
-    localStorage.setItem('album_lang',Lang);
+    store.set('album_lang',Lang);
     langToggle.textContent=(Lang==='pt')?'🇵🇹 / 🇬🇧':'🇬🇧 / 🇵🇹'; 
     langToggle.title=(Lang==='pt')?'Mudar para inglês':'Switch to Portuguese'; 
     setTexts();
@@ -1756,9 +1836,9 @@ buildFlat();
   buildDateMatchMap();
   renderYears();
 
-  const ly=localStorage.getItem('album_last_year');
-  const lm=localStorage.getItem('album_last_month');
-  const ln=localStorage.getItem('album_last_name');
+  const ly=store.get('album_last_year');
+  const lm=store.get('album_last_month');
+  const ln=store.get('album_last_name');
   if(ly && lm && manifest[ly] && manifest[ly][lm]){
     currentFilter="all";
     [fltAll,fltPhotos,fltVideos].forEach(b=>b.classList.remove('active')); fltAll.classList.add('active');

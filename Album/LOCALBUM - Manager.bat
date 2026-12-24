@@ -28,9 +28,6 @@ set "INI=%ROOT%\config.ini"
 set "PWSH=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
 if not exist "%PWSH%" set "PWSH=powershell.exe"
 
-:: Resolução limpa da pasta-mãe (origem do Backup) sem usar ".." no Robocopy
-for %%I in ("%ROOT%\..") do set "SOURCE_DIR=%%~fI"
-
 :: =====================================================
 ::  OCULTAR ficheiros técnicos logo ao arrancar
 :: =====================================================
@@ -77,9 +74,9 @@ echo        LOCALBUM - Gestor do Álbum Offline
 echo =====================================================
 echo.
 echo [1] Organizar fotos automaticamente - (ideal para centenas/milhares de fotos)
-echo [2] Atualizar / Criar álbum (HTML)  - (cria o Ver album.html ou updates)
+echo [2] Atualizar / Criar álbum (HTML)  - (cria ou atualiza o Ver album.html)
 echo [3] Repor / Resetar o álbum         - (repõe as definições do Álbum, NÃO apaga fotos)
-echo [4] Fazer Cópia de Segurança        - (Backup incremental das tuas fotos e álbum)
+echo [4] Fazer Cópia de Segurança        - (Backup incremental das tuas fotos e vídeos)
 echo [i] Informações / Ajuda             - (explicações gerais)
 echo [0] Sair
 echo.
@@ -107,7 +104,7 @@ echo.
 echo [1] Auto-organize photos          - (ideal for hundreds/thousands of photos)
 echo [2] Update / Create album (HTML)  - (creates or updates "View album.html")
 echo [3] Reset album                   - (resets album settings, keeps all photos)
-echo [4] Create Backup (Incremental)   - (Safeguard your photos and album structure)
+echo [4] Create Backup (Incremental)   - (Safeguard your photos and videos)
 echo [i] Information / Help            - (how it all works)
 echo [0] Exit
 echo.
@@ -156,7 +153,7 @@ echo        - Mais tarde, se o utilizador quiser adicionar mais fotos a "Album\F
 echo          manualmente (mantendo sempre a estrutura Ano\Mês) ou voltar a usar esta opção se forem muitas.
 echo.
 echo ► [2] ATUALIZAR / CRIAR ÁLBUM
-echo        - Esta opção cria ou updates o "Ver album.html" com as fotos previamente organizadas
+echo        - Esta opção cria ou atualiza o "Ver album.html" com as fotos previamente organizadas
 echo          dentro da pasta "Album\Fotos".
 echo        - Caso não exista configuração (primeira utilização), será pedido ao utilizador que
 echo          responda a duas perguntas para criar automaticamente o álbum.
@@ -188,7 +185,12 @@ echo        Esta opção cria uma cópia INCREMENTAL de todas as tuas fotos e v�
 echo        ✓ Todas as pastas de Ano/Mês (Album/Fotos)
 echo        ✓ Fotos sem data e pasta de quarentena
 echo        ✓ Qualquer outra subpasta dentro de Album/Fotos
+echo        ✓ Título e data de nascimento do álbum (config.ini)
 echo        As miniaturas e o "Ver album.html" não são copiados: recriam-se com a opção [2].
+echo        Se uma foto mudar, a versão antiga fica em "_versoes_anteriores-old_versions".
+echo.
+echo        Para RESTAURAR: copia as pastas do backup para "Album\Fotos", o config.ini para
+echo        "Album", e corre a opção [2].
 echo        A cópia fica numa pasta "LOCAlbum-Backup" dentro do destino que escolheres.
 echo.
 echo        Podes guardar num disco externo, pen USB, ou até nuvem local.
@@ -241,7 +243,7 @@ echo ► [1] AUTO-ORGANIZE PHOTOS
 echo        - Choose the folder containing your photos (they can also be inside subfolders) and set
 echo          "Album\Fotos" as the destination so that LOCALBUM can access and display them.
 echo        - It automatically creates subfolders by YEAR and MONTH.
-echo        - If it finds identical files (same name and size), they are ignored.
+echo        - If it finds files with exactly the same content, they are ignored.
 echo        - This tool first detects each photo’s date from its filename if possible; otherwise,
 echo          it uses the date when the photo was actually taken (from file metadata).
 echo          The latter method may take a bit longer, but LOCALBUM handles this automatically.
@@ -281,7 +283,12 @@ echo        This option creates an INCREMENTAL copy of all your photos and video
 echo        ✓ All Year/Month folders (Album/Fotos)
 echo        ✓ Photos without date and the quarantine folder
 echo        ✓ Any other subfolder inside Album/Fotos
+echo        ✓ Album title and birthdate (config.ini)
 echo        Thumbnails and "View album.html" are not copied: option [2] recreates them.
+echo        If a photo changes, the old version is kept in "_versoes_anteriores-old_versions".
+echo.
+echo        To RESTORE: copy the backup folders into "Album\Fotos", config.ini into
+echo        "Album", and run option [2].
 echo        The copy goes into a "LOCAlbum-Backup" folder inside the destination you choose.
 echo.
 echo        You can save to an external drive, USB pen, or local cloud storage.
@@ -335,8 +342,10 @@ if not exist "%ROOT%\z3.ps1" (
     if "%LANG%"=="pt" (goto MENU_PT) else (goto MENU_EN)
 )
 "%PWSH%" -ExecutionPolicy Bypass -NoProfile -File "%ROOT%\z3.ps1" -lang %LANG%
-:: O z3 sai com o codigo 10 quando a organizacao terminou (0 se cancelado/erro)
+:: O z3 sai com o codigo 10 quando a organizacao terminou (0 se cancelado)
 if errorlevel 10 goto ORGANIZE_DONE
+:: Outro codigo = o PowerShell falhou: parar para se poder ler o erro (o menu limpa o ecra)
+if not "!ERRORLEVEL!"=="0" pause
 if "%LANG%"=="pt" (goto MENU_PT) else (goto MENU_EN)
 
 :ORGANIZE_DONE
@@ -383,6 +392,10 @@ set "UPDATE_MODE="
 set /p UPDATE_MODE="[A/B]: "
 
 if /i "!UPDATE_MODE!"=="B" (
+    if exist "%ROOT%\localbum-cache.json" (
+        attrib -h "%ROOT%\localbum-cache.json" >nul 2>&1
+        del /f /q "%ROOT%\localbum-cache.json" >nul 2>&1
+    )
     if exist "%ROOT%\Fotos" (
         for /r "%ROOT%\Fotos" %%F in (_frozen.flag) do (
             if exist "%%F" (
@@ -399,6 +412,7 @@ if /i "!UPDATE_MODE!"=="B" (
 )
 
 "%PWSH%" -ExecutionPolicy Bypass -NoProfile -File "%ROOT%\z1.ps1"
+if not "!ERRORLEVEL!"=="0" pause
 if "%LANG%"=="pt" (goto MENU_PT) else (goto MENU_EN)
 
 
@@ -515,6 +529,7 @@ if not exist "%ROOT%\z-backup.ps1" (
     if "%LANG%"=="pt" (goto MENU_PT) else (goto MENU_EN)
 )
 "%PWSH%" -ExecutionPolicy Bypass -NoProfile -File "%ROOT%\z-backup.ps1" -lang %LANG%
+if not "!ERRORLEVEL!"=="0" pause
 if "%LANG%"=="pt" (goto MENU_PT) else (goto MENU_EN)
 
 

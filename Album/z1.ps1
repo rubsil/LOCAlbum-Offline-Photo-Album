@@ -11,6 +11,10 @@ if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') {
     exit
 }
 
+# --- Datas sempre AAAA-MM-DD HH:MM:SS, seja qual for o pais do Windows ---
+# (na Dinamarca/Finlandia a hora saia 10.05.07 e na Tailandia saia o ano 2568)
+[System.Threading.Thread]::CurrentThread.CurrentCulture = [System.Globalization.CultureInfo]::InvariantCulture
+
 # --- Assemblies base ---
 Add-Type -AssemblyName System.Drawing
 
@@ -37,6 +41,25 @@ Write-Host ""
 # =================================================
 # Tiny INI Reader + criação interactiva (versão antiga)
 # =================================================
+# Pede a data de nascimento ate ser valida (ou vazia). Aceita 2024-11-29 e 29/11/2024.
+# Antes, uma data noutro formato era aceite sem aviso e a idade nunca aparecia.
+function Read-Birthdate([string]$Prompt, [string]$MsgInvalid) {
+    while ($true) {
+        $txt = ([string](Read-Host $Prompt)).Trim()
+        if (-not $txt) { return "" }
+        $y = 0; $m = 0; $d = 0
+        if     ($txt -match '^(\d{4})[-/. ](\d{1,2})[-/. ](\d{1,2})$') { $y = [int]$matches[1]; $m = [int]$matches[2]; $d = [int]$matches[3] }
+        elseif ($txt -match '^(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{4})$') { $y = [int]$matches[3]; $m = [int]$matches[2]; $d = [int]$matches[1] }
+        try {
+            $bd = [datetime]::new($y, $m, $d)
+            Write-Host "    -> $($bd.ToString('yyyy-MM-dd'))" -ForegroundColor Green
+            return $bd.ToString('yyyy-MM-dd')
+        } catch {
+            Write-Host "    $MsgInvalid" -ForegroundColor Yellow
+        }
+    }
+}
+
 $cfg = @{}
 if (Test-Path -LiteralPath $iniPath) {
     Get-Content -LiteralPath $iniPath -Encoding UTF8 | ForEach-Object {
@@ -116,7 +139,7 @@ else {
         }
 
         $cfg['display_name'] = Read-Host "1/2 - Album name to show as Album title (ex: Ines Memories)"
-        $cfg['birthdate']    = Read-Host "2/2 - Birthdate (OPTIONAL), ideal for albums with photos from birth onwards (YYYY-MM-DD)"
+        $cfg['birthdate']    = Read-Birthdate "2/2 - Birthdate (OPTIONAL), ideal for albums with photos from birth onwards (YYYY-MM-DD)" "Invalid date. Use YYYY-MM-DD, for example 2024-11-29 (or just press Enter to skip)."
         $cfg['theme']        = "dark"
         $cfg['page_title']   = "LOCALBUM - Offline Photo Album"
         $cfg['donate_url']   = "https://www.paypal.me/rubsil"
@@ -167,7 +190,7 @@ else {
         }
 
         $cfg['display_name'] = Read-Host "1/2 - Nome do album para mostrar como titulo (ex: Memorias da Ines)"
-        $cfg['birthdate']    = Read-Host "2/2 - Data de nascimento (OPCIONAL), ideal para albuns com fotos desde a nascenca para mostrar a idade do bebe/crianca nas fotos (AAAA-MM-DD)"
+        $cfg['birthdate']    = Read-Birthdate "2/2 - Data de nascimento (OPCIONAL), ideal para albuns com fotos desde a nascenca para mostrar a idade do bebe/crianca nas fotos (AAAA-MM-DD)" "Data invalida. Usa AAAA-MM-DD, por exemplo 2024-11-29 (ou so Enter para saltar)."
         $cfg['theme']        = "dark"
         $cfg['page_title']   = "LOCALBUM - Offline Photo Album"
         $cfg['donate_url']   = "https://www.paypal.me/rubsil"
@@ -312,13 +335,64 @@ if (Test-Path -LiteralPath $cachePath) {
                 if ($_.key) { $cache[$_.key] = $_ }
             }
         }
-        Write-Host "$msg_using_cache ($($cache.Count) entradas)"
     } catch {
         Write-Host "Aviso: cache inválida → será reconstruída."
         $cache = @{}
     }
-} else {
+}
+
+# Versao das regras de analise. Quando o LOCALBUM melhora (ex: datas dos videos do
+# iPhone), muda-se este numero e o album e todo re-analisado UMA vez, sem ser preciso
+# escolher a opcao [B]. As miniaturas que ja existem sao aproveitadas.
+$cacheVersion = "2"
+$forceRescan  = -not ($cache.ContainsKey("__versao") -and $cache["__versao"].date -eq $cacheVersion)
+if ($forceRescan) {
+    $cache = @{}
     Write-Host $msg_scanning
+} else {
+    Write-Host "$msg_using_cache ($($cache.Count) entradas)"
+}
+
+# =================================================
+# Formatos aceites (manter igual a lista do z3.ps1)
+# =================================================
+$videoExts = @(".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".3gp", ".hevc")
+$mediaExts = $videoExts + @(".jpg", ".jpeg", ".jfif", ".png", ".gif", ".bmp", ".webp", ".avif", ".tif", ".tiff", ".heic", ".heif")
+
+# So fotos e videos: um .txt ou .json esquecido numa pasta aparecia no album como foto vazia
+function Get-MediaFiles([string]$Dir) {
+    return @(Get-ChildItem -LiteralPath $Dir -File | Where-Object { $mediaExts -contains $_.Extension.ToLower() })
+}
+
+# =================================================
+# Função: data pelo exiftool
+# =================================================
+# O caminho vai num .txt em UTF-8 para funcionar com emojis nos nomes. A ordem importa:
+# nos videos do iPhone, CreationDate e a hora local em que se gravou; CreateDate esta em
+# UTC e, se o video foi exportado ou cortado, e a data da exportacao.
+$exifArgFile = Join-Path ([System.IO.Path]::GetTempPath()) ("localbum_" + [Guid]::NewGuid().ToString("N") + ".txt")
+function Get-ExifToolDate([string]$Path) {
+    try {
+        [System.IO.File]::WriteAllText($exifArgFile, $Path, (New-Object System.Text.UTF8Encoding($false)))
+        $found = & $exiftoolExe -charset filename=utf8 -DateTimeOriginal -CreationDate -CreateDate `
+                    -MediaCreateDate -TrackCreateDate -s -s -s `
+                    -d "%Y-%m-%d %H:%M:%S" "-@" $exifArgFile 2>$null |
+                    Where-Object { $_ -match '^(19[7-9]|2\d\d)\d-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$' } |
+                    Select-Object -First 1
+        if ($found) { return ([string]$found).Trim() }
+    } catch {}
+    return $null
+}
+
+# =================================================
+# Função: apagar a miniatura de uma foto que foi substituida por outra com o mesmo nome
+# =================================================
+# (ex: apagaste a IMG_1 e deste esse nome a IMG_1_DUP1). A miniatura antiga e mais recente
+# do que a foto, por isso parecia valida e ficava a mostrar a foto apagada.
+function Remove-OldCopy([bool]$Replaced, [string]$Path) {
+    if ($Replaced -and (Test-Path -LiteralPath $Path)) {
+        Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # =================================================
@@ -338,6 +412,7 @@ function New-Thumbnail {
         }
     }
 
+    $img = $null; $bmp = $null; $g = $null
     try {
         # Criar pasta se não existir
         $dir = Split-Path $ThumbPath -Parent
@@ -384,9 +459,6 @@ function New-Thumbnail {
         $g.CompositingQuality= 2
         $g.DrawImage($img, 0, 0, $newW, $newH)
 
-        $g.Dispose()
-        $img.Dispose()
-
         # JPEG encoder 70%
         $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() |
                  Where-Object { $_.MimeType -eq "image/jpeg" } |
@@ -398,10 +470,15 @@ function New-Thumbnail {
         )
 
         $bmp.Save($ThumbPath, $codec, $params)
-        $bmp.Dispose()
 
     } catch {
-        # Evitar letras vermelhas → ignorar erros silenciosamente
+        # Evitar letras vermelhas → ignorar erros, mas sem deixar uma miniatura a meio
+        # (ex: disco cheio), que depois passava por boa
+        if (Test-Path -LiteralPath $ThumbPath) { Remove-Item -LiteralPath $ThumbPath -Force -ErrorAction SilentlyContinue }
+    } finally {
+        if ($g)   { $g.Dispose() }
+        if ($bmp) { $bmp.Dispose() }
+        if ($img) { $img.Dispose() }
     }
 }
 
@@ -443,13 +520,48 @@ function New-VideoThumbnail {
 }
 
 # =================================================
-# Função: converter HEIC/HEIF para JPG (via ffmpeg)
+# Função: copia corrigida de um HEIC que o ffmpeg recusa
 # =================================================
-# Chrome/Firefox não mostram .heic diretamente, e o GDI+ (usado nas miniaturas)
+# Alguns Samsung (ex: Galaxy S24) deixam indices a zero ("sem propriedade") na tabela
+# "ipma" do HEIC. Outros programas ignoram-nos, mas o ffmpeg recusa a foto inteira.
+# Aqui faz-se uma COPIA com esses indices a repetir uma propriedade que a imagem ja tem.
+# O original nunca e alterado.
+function New-FixedHeicCopy([string]$SourcePath, [string]$CopyPath) {
+    try {
+        $b    = [System.IO.File]::ReadAllBytes($SourcePath)
+        $head = [System.Text.Encoding]::GetEncoding(28591).GetString($b, 0, [Math]::Min($b.Length, 262144))
+        $i    = $head.IndexOf("ipma", [System.StringComparison]::Ordinal)
+        if ($i -lt 4) { return $false }
+        $version = $b[$i + 4]
+        $wide    = ($b[$i + 7] -band 1) -eq 1
+        $items   = [int]$b[$i + 10] * 256 + [int]$b[$i + 11]
+        $p       = $i + 12
+        $fixed   = 0
+        for ($n = 0; $n -lt $items; $n++) {
+            if ($version -lt 1) { $p += 2 } else { $p += 4 }
+            $count = $b[$p]; $p++
+            $first = 0
+            for ($k = 0; $k -lt $count; $k++) {
+                if ($wide) { $lo = $p + 1; $idx = ([int]($b[$p] -band 0x7F)) * 256 + [int]$b[$lo]; $p += 2 }
+                else       { $lo = $p;     $idx = [int]($b[$p] -band 0x7F);                         $p += 1 }
+                if     ($idx -ne 0) { if ($first -eq 0 -and $idx -lt 128) { $first = $idx } }
+                elseif ($first -ne 0) { $b[$lo] = [byte]$first; $fixed++ }
+            }
+        }
+        if ($fixed -eq 0) { return $false }
+        [System.IO.File]::WriteAllBytes($CopyPath, $b)
+        return $true
+    } catch { return $false }
+}
+
+# =================================================
+# Função: converter para JPG o que o browser não mostra (via ffmpeg)
+# =================================================
+# Chrome/Firefox não mostram .heic nem .tif diretamente, e o GDI+ (usado nas miniaturas)
 # também pode falhar sem o codec HEIF opcional da Microsoft Store instalado.
 # Convertemos para uma cópia JPG e usamos essa cópia para tudo — o ficheiro
 # original em Fotos/ nunca é tocado nem apagado.
-function Convert-HeicToJpg {
+function Convert-ToJpg {
     param(
         [string]$SourcePath,
         [string]$JpgPath,
@@ -459,9 +571,10 @@ function Convert-HeicToJpg {
     if (-not $ffmpegCmd) { return $false }
 
     if (Test-Path -LiteralPath $JpgPath) {
-        if ((Get-Item -LiteralPath $JpgPath).LastWriteTimeUtc.Ticks -ge $SourceTicks) { return $true }
+        if ((Get-Item -LiteralPath $JpgPath -Force).LastWriteTimeUtc.Ticks -ge $SourceTicks) { return $true }
     }
 
+    $tmpCopy = "$JpgPath.tmp.heic"
     try {
         $dir = Split-Path $JpgPath -Parent
         if (-not (Test-Path -LiteralPath $dir)) {
@@ -469,17 +582,41 @@ function Convert-HeicToJpg {
         }
 
         & $ffmpegCmd -i "$SourcePath" -q:v 3 "$JpgPath" -y 2>$null
+        $ok = (Test-Path -LiteralPath $JpgPath) -and (Get-Item -LiteralPath $JpgPath -Force).Length -ge 512
 
-        if ((Test-Path -LiteralPath $JpgPath) -and (Get-Item -LiteralPath $JpgPath).Length -ge 512) {
-            return $true
-        } else {
-            if (Test-Path -LiteralPath $JpgPath) { Remove-Item -LiteralPath $JpgPath -Force }
-            return $false
+        if (-not $ok -and (New-FixedHeicCopy $SourcePath $tmpCopy)) {
+            & $ffmpegCmd -i "$tmpCopy" -q:v 3 "$JpgPath" -y 2>$null
+            $ok = (Test-Path -LiteralPath $JpgPath) -and (Get-Item -LiteralPath $JpgPath -Force).Length -ge 512
         }
-    } catch {
-        if (Test-Path -LiteralPath $JpgPath) { Remove-Item -LiteralPath $JpgPath -Force }
-        return $false
-    }
+    } catch { $ok = $false }
+
+    if (Test-Path -LiteralPath $tmpCopy) { Remove-Item -LiteralPath $tmpCopy -Force -ErrorAction SilentlyContinue }
+    if (-not $ok -and (Test-Path -LiteralPath $JpgPath)) { Remove-Item -LiteralPath $JpgPath -Force -ErrorAction SilentlyContinue }
+    return $ok
+}
+
+# =================================================
+# Função: formato real de uma imagem (pelos primeiros bytes)
+# =================================================
+# Muitas fotos chegam com a extensao errada (ex: um WebP ou HEIC chamado .jpg).
+# O System.Drawing nao as abre, mas NAO estao corrompidas. Devolve "" se o formato e
+# desconhecido e "ilegivel" se nem se conseguiu abrir (em uso, OneDrive sem ligacao...).
+function Get-RealImageType([string]$Path) {
+    try {
+        $fs = [System.IO.File]::OpenRead($Path)
+        try {
+            $buf = New-Object byte[] 12
+            $n = $fs.Read($buf, 0, 12)
+        } finally { $fs.Dispose() }
+        if ($n -lt 12) { return "" }
+        $h = [System.Text.Encoding]::ASCII.GetString($buf)
+        if ($h.Substring(0,4) -ceq "RIFF" -and $h.Substring(8,4) -ceq "WEBP") { return "webp" }
+        if ($h.Substring(4,4) -ceq "ftyp") {
+            if (@("avif","avis") -ccontains $h.Substring(8,4)) { return "avif" }
+            if (@("heic","heix","hevc","heim","heis","mif1","msf1") -ccontains $h.Substring(8,4)) { return "heic" }
+        }
+        return ""
+    } catch { return "ilegivel" }
 }
 
 # =================================================
@@ -505,6 +642,7 @@ $foldersToIgnore = @(
     "__FICHEIROS_SEM_DATA - VERIFICAR_MANUALMENTE",
     "__FILES_WITHOUT_DATE - CHECK_MANUALLY"
     "_corrompidos-corrupted"
+    "_versoes_anteriores-old_versions"
 )
 
 # Contar ficheiros totais (resumo) e os que vao mesmo ser analisados (barra).
@@ -516,16 +654,28 @@ $totalFiles = 0
 foreach ($yDir in @(Get-ChildItem -LiteralPath $base -Directory)) {
     if ($foldersToIgnore -contains $yDir.Name.Trim()) { continue }
     foreach ($mDir in @(Get-ChildItem -LiteralPath $yDir.FullName -Directory)) {
-        if (-not (Test-Path -LiteralPath (Join-Path $mDir.FullName "_frozen.flag"))) {
-            $totalFiles += @(Get-ChildItem -LiteralPath $mDir.FullName -File).Count
+        if ($forceRescan -or -not (Test-Path -LiteralPath (Join-Path $mDir.FullName "_frozen.flag"))) {
+            $totalFiles += @(Get-MediaFiles $mDir.FullName).Count
         }
     }
+}
+
+# Fotos fora da estrutura Fotos\Ano\Mes nao aparecem no album: juntar para avisar no fim
+$baseLen = (Get-Item -LiteralPath $base).FullName.TrimEnd('\').Length + 1
+$stray   = @()
+foreach ($af in $allFiles) {
+    if ($mediaExts -notcontains $af.Extension.ToLower()) { continue }
+    $rel   = $af.FullName.Substring($baseLen)
+    $parts = $rel.Split([char]'\')
+    if ($parts.Count -ne 3 -and $foldersToIgnore -notcontains $parts[0].Trim()) { $stray += $rel }
 }
 $lastPctZ1  = -1
 $processed  = 0
 $fromCache  = 0
 $recomputed = 0
 $fromFrozen = 0
+$quarantined = 0
+$startUtc   = [DateTime]::UtcNow
 
 # Loop: ano → mês → ficheiros
 Get-ChildItem -LiteralPath $base -Directory |
@@ -541,6 +691,7 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
 
         $monthFolder = $_.Name
         $monthDir    = $_.FullName
+        $monthOk     = $true    # passa a falso se alguma foto nao se conseguiu ler agora
         $manifest[$yearFolder][$monthFolder] = [System.Collections.Generic.List[object]]::new()
         $normMonth = Normalize-Name $monthFolder
 
@@ -548,9 +699,10 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
         $cacheMonth = Join-Path $_.FullName "_cache_mes.json"
 
         # ── PASTA CONGELADA → carregar cache e saltar scan ──
-        if (Test-Path -LiteralPath $frozenFlag) {
+        if (-not $forceRescan -and (Test-Path -LiteralPath $frozenFlag)) {
             try {
-                $cached = Get-Content -LiteralPath $cacheMonth -Raw -Encoding UTF8 | ConvertFrom-Json
+                $cachedJson = Get-Content -LiteralPath $cacheMonth -Raw -Encoding UTF8
+                $cached = if ($cachedJson) { $cachedJson | ConvertFrom-Json } else { @() }   # (mes vazio)
                 $cachedList = [System.Collections.Generic.List[object]]::new()
                 foreach ($entry in $cached) {
                     $cachedList.Add([pscustomobject]$entry)
@@ -568,12 +720,13 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 }
 
                 # A pasta mudou desde que foi congelada? (fotos acrescentadas,
-                # apagadas ou renomeadas a mao no Explorador). Duas verificacoes
+                # apagadas, renomeadas ou editadas a mao no Explorador). Verificacoes
                 # rapidas, sem abrir nenhuma foto:
                 #  - o numero de ficheiros ou os nomes sao diferentes dos da cache;
-                #  - a pasta foi modificada depois de ter sido congelada.
-                $changed = $false
-                $filesNow = @(Get-ChildItem -LiteralPath $monthDir -File)
+                #  - a pasta, ou alguma foto, foi modificada depois de ter sido congelada.
+                $changed  = $false
+                $flagTime = (Get-Item -LiteralPath $frozenFlag -Force).LastWriteTimeUtc.AddSeconds(5)
+                $filesNow = @(Get-MediaFiles $monthDir)
                 if ($filesNow.Count -ne $cachedList.Count) {
                     $changed = $true
                 } else {
@@ -582,13 +735,14 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                     $cachedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
                     foreach ($entry in $cachedList) { [void]$cachedNames.Add([string]$entry.name) }
                     foreach ($fn in $filesNow) {
-                        if (-not $cachedNames.Contains($fn.Name)) { $changed = $true; break }
+                        # (datas no futuro nao contam, senao a pasta era re-analisada sempre)
+                        $edited = $fn.LastWriteTimeUtc -gt $flagTime -and $fn.LastWriteTimeUtc -le $startUtc
+                        if ($edited -or -not $cachedNames.Contains($fn.Name)) { $changed = $true; break }
                     }
                 }
                 if (-not $changed) {
-                    $flagTime = (Get-Item -LiteralPath $frozenFlag -Force).LastWriteTimeUtc
-                    $dirTime  = (Get-Item -LiteralPath $monthDir -Force).LastWriteTimeUtc
-                    if ($dirTime -gt $flagTime.AddSeconds(5)) { $changed = $true }
+                    $dirTime = (Get-Item -LiteralPath $monthDir -Force).LastWriteTimeUtc
+                    if ($dirTime -gt $flagTime) { $changed = $true }
                 }
 
                 if ($thumbsOk -and -not $changed) {
@@ -611,34 +765,49 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 # falha → cai no scan normal
             }
             # Esta pasta vai ser analisada afinal: somar os ficheiros ao total da barra
-            $totalFiles += @(Get-ChildItem -LiteralPath $monthDir -File).Count
+            $totalFiles += @(Get-MediaFiles $monthDir).Count
         }
 
         # ── SCAN NORMAL ──────────────────────────────────────
-        Get-ChildItem -LiteralPath $monthDir -File | Sort-Object Name | ForEach-Object {
+        Get-MediaFiles $monthDir | Sort-Object Name | ForEach-Object {
 
             $file = $_
             $processed++
+            $name      = $file.Name
+            $fileKey   = "$yearFolder/$monthFolder/$name"
+            $lastWrite = $file.LastWriteTimeUtc.Ticks
+            $ext       = $file.Extension.ToLower()
+            # Ja analisado antes e nao mudou? Entao tambem ja se sabe que nao esta estragado
+            $known     = $cache.ContainsKey($fileKey) -and $cache[$fileKey].lastWrite -eq $lastWrite
+            # Mesmo nome, mas outro ficheiro?
+            $replaced  = $cache.ContainsKey($fileKey) -and -not $known
 
             # === SISTEMA DE QUARENTENA PARA FICHEIROS CORROMPIDOS / VAZIOS ===
             $isCorrupted = $false
             $quarantineReason = ""
+            $realType = ""
 
             if ($file.Length -eq 0) {
                 $isCorrupted = $true
                 $quarantineReason = "Ficheiro com tamanho de 0 KB (Vazio)"
-            } else {
-                $ext = $file.Extension.ToLower()
+            } elseif (-not $known) {
                 # Testa se o ficheiro é uma imagem e se consegue ser lido sem dar erro.
                 # NOTA: .webp NAO entra aqui: o System.Drawing do Windows nao sabe ler
                 # WebP, por isso todas as .webp (validas) iam parar a quarentena.
-                if ($ext -in @(".jpg", ".jpeg", ".png", ".bmp", ".gif")) {
+                if ($ext -in @(".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif")) {
                     try {
                         $testImg = [System.Drawing.Image]::FromFile($file.FullName)
                         $testImg.Dispose()
                     } catch {
-                        $isCorrupted = $true
-                        $quarantineReason = "Ficheiro de imagem corrompido / truncado"
+                        # Extensao errada mas imagem valida -> fica no album
+                        $realType = Get-RealImageType $file.FullName
+                        if ($realType -eq "ilegivel") {
+                            $monthOk = $false
+                            Write-Host "  [AVISO] Nao foi possivel ler agora (aberta noutro programa?): $($file.Name)" -ForegroundColor Yellow
+                        } elseif (-not $realType) {
+                            $isCorrupted = $true
+                            $quarantineReason = "Ficheiro de imagem corrompido / truncado"
+                        }
                     }
                 }
             }
@@ -654,7 +823,8 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                     $destPath = Join-Path $quarantineDir "$([IO.Path]::GetFileNameWithoutExtension($file.Name))_$([Guid]::NewGuid().ToString().Substring(0,8))$($file.Extension)"
                 }
                 try {
-                    Move-Item -LiteralPath $file.FullName -Destination $destPath -Force
+                    Move-Item -LiteralPath $file.FullName -Destination $destPath -Force -ErrorAction Stop
+                    $quarantined++
                     $logFile = Join-Path $quarantineDir "erros_leitura.txt"
                     "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') - Movido: $($file.FullName) -> Motivo: $quarantineReason" | Out-File -LiteralPath $logFile -Append -Encoding utf8
                     Write-Host "  [QUARENTENA] Ficheiro corrompido movido: $($file.Name) ($quarantineReason)" -ForegroundColor Yellow
@@ -678,13 +848,10 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 }
             }
 
-            $name      = $file.Name
-            $fileKey   = "$yearFolder/$monthFolder/$name"
-            $lastWrite = $file.LastWriteTimeUtc.Ticks
-
             $photoDate = $null
-            if ($cache.ContainsKey($fileKey) -and $cache[$fileKey].lastWrite -eq $lastWrite) {
+            if ($known) {
                 $photoDate = $cache[$fileKey].date
+                $realType  = [string]$cache[$fileKey].type
                 $fromCache++
             }
             else {
@@ -699,6 +866,8 @@ $patterns = @(
                     'IMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
                     'VID_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
                     '(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})',
+                    # "WhatsApp Image 2025-08-06 at 14.23.11", "Captura de ecra 2025-08-06 142311"
+                    '(\d{4})-(\d{2})-(\d{2})(?: at | às | as |[ _-])(\d{2})[.-]?(\d{2})[.-]?(\d{2})(?!\d)',
                     # Sem hora (fallback)
                     'PXL_(\d{4})(\d{2})(\d{2})_',
                     'MVIMG_(\d{4})(\d{2})(\d{2})',
@@ -742,29 +911,28 @@ foreach ($pat in $patterns) {
                     }
                 }
 
-                if (-not $photoDate) {
-                    foreach ($propId in @(36867, 36868, 306)) {
-                        try {
-                            $img = [System.Drawing.Image]::FromFile($file.FullName)
-                            $prop = $img.GetPropertyItem($propId)
-                            $dateTaken = [System.Text.Encoding]::ASCII.GetString($prop.Value).Trim([char]0)
-                            $img.Dispose()
-                            $dt = [datetime]::ParseExact($dateTaken, "yyyy:MM:dd HH:mm:ss", $null)
-                            $photoDate = $dt.ToString("yyyy-MM-dd HH:mm:ss")
-                            break
-                        } catch {}
+                if (-not $photoDate -and $videoExts -notcontains $ext) {
+                    # (fechar sempre a foto: antes ficava bloqueada quando nao tinha data EXIF)
+                    $img = $null; $stream = $null
+                    try {
+                        # ($false,$false = so le o cabecalho, sem descodificar a foto toda)
+                        $stream = [System.IO.File]::OpenRead($file.FullName)
+                        $img = [System.Drawing.Image]::FromStream($stream, $false, $false)
+                        foreach ($propId in @(36867, 36868, 306)) {
+                            try {
+                                $prop = $img.GetPropertyItem($propId)
+                                $dateTaken = [System.Text.Encoding]::ASCII.GetString($prop.Value).Trim([char]0)
+                                $dt = [datetime]::ParseExact($dateTaken, "yyyy:MM:dd HH:mm:ss", $null)
+                                if ($dt.Year -ge 1970) { $photoDate = $dt.ToString("yyyy-MM-dd HH:mm:ss"); break }
+                            } catch {}
+                        }
+                    } catch {} finally {
+                        if ($img)    { $img.Dispose() }
+                        if ($stream) { $stream.Dispose() }
                     }
                 }
 
-                if (-not $photoDate -and $exiftoolExe) {
-                    try {
-                        $exifDate = & $exiftoolExe -DateTimeOriginal -CreateDate -s -s -s `
-                                    -d "%Y-%m-%d %H:%M:%S" $file.FullName |
-                                    Where-Object { $_ -match '^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$' } |
-                                    Select-Object -First 1
-                        if ($exifDate) { $photoDate = $exifDate.Trim() }
-                    } catch {}
-                }
+                if (-not $photoDate -and $exiftoolExe) { $photoDate = Get-ExifToolDate $file.FullName }
 
                 if (-not $photoDate) {
                     $monthMap = @{
@@ -780,34 +948,38 @@ $monthNum = if ($monthMap[$normM]) { $monthMap[$normM] } else { "01" }
 $photoDate = "$yearFolder-$monthNum-01"
                 }
 
-                $cache[$fileKey] = [pscustomobject]@{
-                    key       = $fileKey
-                    lastWrite = $lastWrite
-                    date      = $photoDate
+                if ($realType -ne "ilegivel") {
+                    $cache[$fileKey] = [pscustomobject]@{
+                        key       = $fileKey
+                        lastWrite = $lastWrite
+                        date      = $photoDate
+                        type      = $realType
+                    }
                 }
                 $recomputed++
             }
 
-$ext = $file.Extension.ToLower()
-
             $thumbDir  = Join-Path $thumbRoot "$yearFolder\$normMonth"
-            $thumbName = [IO.Path]::GetFileNameWithoutExtension($name) + ".jpg"
+            # So os .jpg ficam com o nome simples; os outros levam a extensao
+            # (IMG_1.HEIC.jpg), senao IMG_1.JPG e IMG_1.HEIC partilhavam a miniatura
+            $thumbName = if ($ext -eq ".jpg") { [IO.Path]::GetFileNameWithoutExtension($name) + ".jpg" } else { $name + ".jpg" }
             $thumbFull = Join-Path $thumbDir $thumbName
             $thumbRel  = "Album/Thumbnails/$yearFolder/$normMonth/$thumbName"
 
             $displayPath = "Album/Fotos/$yearFolder/$monthFolder/$name"
             $thumbSource = $file.FullName
 
-            if ($ext -in ".heic", ".heif") {
+            if ($ext -in ".heic", ".heif", ".tif", ".tiff" -or $realType -eq "heic") {
                 $convDir  = Join-Path $convertedRoot "$yearFolder\$normMonth"
                 $convFull = Join-Path $convDir $thumbName
-                if (Convert-HeicToJpg -SourcePath $file.FullName -JpgPath $convFull -SourceTicks $lastWrite) {
+                Remove-OldCopy $replaced $convFull
+                if (Convert-ToJpg -SourcePath $file.FullName -JpgPath $convFull -SourceTicks $lastWrite) {
                     $thumbSource = $convFull
                     $displayPath = "Album/Converted/$yearFolder/$normMonth/$thumbName"
                 }
             }
 
-            if ($ext -in ".mp4", ".mov", ".webm", ".mkv", ".avi", ".mts", ".m2ts", ".3gp", ".hevc") {
+            if ($videoExts -contains $ext) {
                 # Os videos tem miniatura propria, com a extensao no nome
                 # (IMG_1234.MOV -> IMG_1234.MOV.jpg). Sem isto, nas Live Photos do
                 # iPhone (IMG_1234.HEIC + IMG_1234.MOV) o video ficava com a
@@ -815,6 +987,7 @@ $ext = $file.Extension.ToLower()
                 $thumbName = $name + ".jpg"
                 $thumbFull = Join-Path $thumbDir $thumbName
                 $thumbRel  = "Album/Thumbnails/$yearFolder/$normMonth/$thumbName"
+                Remove-OldCopy $replaced $thumbFull
                 if ($ffmpegCmd) {
                     New-VideoThumbnail -SourcePath $file.FullName -ThumbPath $thumbFull -SourceTicks $lastWrite
                     if (-not (Test-Path -LiteralPath $thumbFull)) { $thumbRel = $null }
@@ -822,6 +995,7 @@ $ext = $file.Extension.ToLower()
                     $thumbRel = $null
                 }
             } else {
+                Remove-OldCopy $replaced $thumbFull
                 New-Thumbnail -SourcePath $thumbSource -ThumbPath $thumbFull -SourceTicks $lastWrite
                 # Imagens que o System.Drawing nao le (ex: .webp): tentar com o ffmpeg
                 if (-not (Test-Path -LiteralPath $thumbFull) -and $ffmpegCmd) {
@@ -843,32 +1017,39 @@ $ext = $file.Extension.ToLower()
         # (a cache e gravada ANTES da flag, para a flag ficar sempre mais recente)
         $monthJson = [string]($manifest[$yearFolder][$monthFolder] | ConvertTo-Json -Depth 5)
         Write-HiddenFile $cacheMonth $monthJson
-        Write-HiddenFile $frozenFlag ""
+        if ($monthOk) {
+            Write-HiddenFile $frozenFlag ""
+        } elseif (Test-Path -LiteralPath $frozenFlag) {
+            # Nao congelar: na proxima vez tenta-se outra vez a foto que falhou
+            Remove-Item -LiteralPath $frozenFlag -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
 Write-Progress -Activity $msg_processing -Completed
+if (Test-Path -LiteralPath $exifArgFile) { Remove-Item -LiteralPath $exifArgFile -Force -ErrorAction SilentlyContinue }
 
 # =================================================
 # Processar pasta sem data (Fotos Diversas com Divisão Automática)
 # =================================================
 $noDatePT = "__FICHEIROS_SEM_DATA - VERIFICAR_MANUALMENTE"
 $noDateEN = "__FILES_WITHOUT_DATE - CHECK_MANUALLY"
-$noDateFullPath = $null
-
+# As DUAS pastas podem existir (se ja usaste o menu em PT e em EN):
+# antes so se mostrava a primeira e as fotos da outra ficavam invisiveis
+$noDateDirs = @()
 foreach ($ndName in @($noDatePT, $noDateEN)) {
     $p = Join-Path $base $ndName
-    if (Test-Path -LiteralPath $p) { $noDateFullPath = $p; break }
+    if (Test-Path -LiteralPath $p) { $noDateDirs += $p }
 }
 
-if ($noDateFullPath) {
+if ($noDateDirs.Count -gt 0) {
     $specialYear = "9999"
     if (-not $manifest.ContainsKey($specialYear)) {
         $manifest[$specialYear] = @{}
     }
 
     # 1. Obter todos os ficheiros da pasta sem data
-    $noDateFiles = Get-ChildItem -LiteralPath $noDateFullPath -File | Sort-Object Name
+    $noDateFiles = @($noDateDirs | ForEach-Object { Get-MediaFiles $_ | Sort-Object Name })
     
     # --- CONFIGURAÇÃO DO LIMITE ---
     $photoLimit  = 500  # <--- Altera aqui o limite de fotos por bloco (500 é o ideal para performance)
@@ -886,12 +1067,13 @@ if ($noDateFullPath) {
     $normSpecial  = Normalize-Name $specialMonth
 
     $manifest[$specialYear][$specialMonth] = [System.Collections.Generic.List[object]]::new()
-    $noDateFolderLeaf = Split-Path $noDateFullPath -Leaf
 
     foreach ($file in $noDateFiles) {
         
-        # 2. Se atingir o limite de fotos, fecha este bloco e abre a "Parte" seguinte
-        if ($fileCounter -ge $photoLimit) {
+        # 2. Se atingir o limite de fotos (ou passar para a outra pasta sem data, que pode
+        #    ter nomes repetidos), fecha este bloco e abre a "Parte" seguinte
+        $noDateFolderLeaf = $file.Directory.Name
+        if ($fileCounter -ge $photoLimit -or ($fileCounter -gt 0 -and $noDateFolderLeaf -ne $lastLeaf)) {
             $chunkIndex++
             $fileCounter  = 0
             $chunkStr     = "{0:D2}" -f $chunkIndex
@@ -902,29 +1084,43 @@ if ($noDateFullPath) {
 
         $name = $file.Name
         $ext  = $file.Extension.ToLower()
+        $lastLeaf = $noDateFolderLeaf
+        $fileKey   = "$specialYear/$noDateFolderLeaf/$name"
+        $lastWrite = $file.LastWriteTimeUtc.Ticks
+        $replaced  = $cache.ContainsKey($fileKey) -and $cache[$fileKey].lastWrite -ne $lastWrite
+        $cache[$fileKey] = [pscustomobject]@{ key = $fileKey; lastWrite = $lastWrite; date = ""; type = "" }
 
         $thumbRel = $null
         $displayPath = "Album/Fotos/$noDateFolderLeaf/$name"
 
-        if ($ext -notin @(".mp4",".mov",".webm",".mkv",".avi",".mts",".m2ts",".3gp",".hevc")) {
+        if ($videoExts -contains $ext) {
+            $thumbName = $name + ".jpg"
+            $thumbFull = Join-Path (Join-Path $thumbRoot "$specialYear\$normSpecial") $thumbName
+            Remove-OldCopy $replaced $thumbFull
+            New-VideoThumbnail -SourcePath $file.FullName -ThumbPath $thumbFull -SourceTicks $lastWrite
+            if (Test-Path -LiteralPath $thumbFull) { $thumbRel = "Album/Thumbnails/$specialYear/$normSpecial/$thumbName" }
+        } else {
             $thumbDir  = Join-Path $thumbRoot "$specialYear\$normSpecial"
-            $thumbName = [IO.Path]::GetFileNameWithoutExtension($name) + ".jpg"
+            $thumbName = if ($ext -eq ".jpg") { [IO.Path]::GetFileNameWithoutExtension($name) + ".jpg" } else { $name + ".jpg" }
             $thumbFull = Join-Path $thumbDir $thumbName
             $thumbRel  = "Album/Thumbnails/$specialYear/$normSpecial/$thumbName"
             $thumbSource = $file.FullName
 
-            if ($ext -in ".heic", ".heif") {
+            if ($ext -in ".heic", ".heif", ".tif", ".tiff" -or
+                ($ext -in ".jpg", ".jpeg" -and (Get-RealImageType $file.FullName) -eq "heic")) {
                 $convDir  = Join-Path $convertedRoot "$specialYear\$normSpecial"
                 $convFull = Join-Path $convDir $thumbName
-                if (Convert-HeicToJpg -SourcePath $file.FullName -JpgPath $convFull -SourceTicks $file.LastWriteTimeUtc.Ticks) {
+                Remove-OldCopy $replaced $convFull
+                if (Convert-ToJpg -SourcePath $file.FullName -JpgPath $convFull -SourceTicks $lastWrite) {
                     $thumbSource = $convFull
                     $displayPath = "Album/Converted/$specialYear/$normSpecial/$thumbName"
                 }
             }
 
-            New-Thumbnail -SourcePath $thumbSource -ThumbPath $thumbFull -SourceTicks $file.LastWriteTimeUtc.Ticks
+            Remove-OldCopy $replaced $thumbFull
+            New-Thumbnail -SourcePath $thumbSource -ThumbPath $thumbFull -SourceTicks $lastWrite
             if (-not (Test-Path -LiteralPath $thumbFull) -and $ffmpegCmd) {
-                New-VideoThumbnail -SourcePath $thumbSource -ThumbPath $thumbFull -SourceTicks $file.LastWriteTimeUtc.Ticks
+                New-VideoThumbnail -SourcePath $thumbSource -ThumbPath $thumbFull -SourceTicks $lastWrite
             }
             if (-not (Test-Path -LiteralPath $thumbFull)) { $thumbRel = $null }
         }
@@ -944,10 +1140,8 @@ if ($noDateFullPath) {
 # =================================================
 # Finalizar processamento → guardar cache
 # =================================================
-$cacheArray = @()
-foreach ($k in $cache.Keys) {
-    $cacheArray += $cache[$k]
-}
+$cache["__versao"] = [pscustomobject]@{ key = "__versao"; lastWrite = 0; date = $cacheVersion; type = "" }
+$cacheArray = @($cache.Values)
 
 # (Write-HiddenFile tambem a deixa oculta)
 Write-HiddenFile $cachePath ([string]($cacheArray | ConvertTo-Json -Depth 5))
@@ -968,6 +1162,16 @@ Write-Host "  Total de ficheiros:           $totalAll"
 Write-Host "  Pastas congeladas (skip):     $fromFrozen"
 Write-Host "  Reutilizados do cache:        $fromCache"
 Write-Host "  Novos/alterados (scan EXIF):  $recomputed"
+if ($quarantined -gt 0) {
+    if ($cfg['language'] -eq 'en') { Write-Host "  [WARNING] $quarantined damaged file(s) moved to Fotos\_corrompidos-corrupted" -ForegroundColor Yellow }
+    else                           { Write-Host "  [AVISO] $quarantined ficheiro(s) estragado(s) movido(s) para Fotos\_corrompidos-corrupted" -ForegroundColor Yellow }
+}
+if ($stray.Count -gt 0) {
+    if ($cfg['language'] -eq 'en') { Write-Host "  [WARNING] $($stray.Count) photo(s)/video(s) are outside Fotos\Year\Month and do NOT show in the album:" -ForegroundColor Yellow }
+    else                           { Write-Host "  [AVISO] $($stray.Count) foto(s)/video(s) estao fora de Fotos\Ano\Mes e NAO aparecem no album:" -ForegroundColor Yellow }
+    $stray | Select-Object -First 5 | ForEach-Object { Write-Host "          $_" -ForegroundColor Yellow }
+    if ($stray.Count -gt 5) { Write-Host "          ..." -ForegroundColor Yellow }
+}
 Write-Host ""
 
 # =================================================
@@ -1010,7 +1214,28 @@ $htmlFinal = $htmlFinal -replace '(<title>LOCAlbum - Offline Photo Album</title>
                            "`$1`r`n  $favicon"
 
 # Escrever ficheiro final
-Set-Content -LiteralPath $out -Value $htmlFinal -Encoding UTF8
+try {
+    Set-Content -LiteralPath $out -Value $htmlFinal -Encoding UTF8 -ErrorAction Stop
+} catch {
+    $outDir = Split-Path $out -Parent
+    $isRoot = ([System.IO.Path]::GetPathRoot($out) -eq $outDir)
+    Write-Host ""
+    if ($cfg['language'] -eq 'en') {
+        Write-Host "[ERROR] Could not save the album in: $out" -ForegroundColor Red
+        Write-Host "        $($_.Exception.Message)" -ForegroundColor Red
+        if ($isRoot) { Write-Host "        Windows does not let programs create files directly in $outDir. Move the Album folder into another folder (e.g. ${outDir}LOCAlbum\Album) and run option 2 again." -ForegroundColor Yellow }
+        Write-Host ""
+        Write-Host "Press Enter to close..."
+    } else {
+        Write-Host "[ERRO] Nao foi possivel gravar o album em: $out" -ForegroundColor Red
+        Write-Host "       $($_.Exception.Message)" -ForegroundColor Red
+        if ($isRoot) { Write-Host "       O Windows nao deixa criar ficheiros diretamente em $outDir. Muda a pasta Album para dentro de outra pasta (ex.: ${outDir}LOCAlbum\Album) e corre a opcao 2 outra vez." -ForegroundColor Yellow }
+        Write-Host ""
+        Write-Host "Pressiona Enter para fechar..."
+    }
+    pause > $null
+    exit
+}
 
 Write-Host ""
 Write-Host $msg_cache_saved

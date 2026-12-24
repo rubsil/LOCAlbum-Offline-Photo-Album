@@ -139,6 +139,8 @@ if ($lang -eq "en") {
     $msg_done_errors  = "[ATTENTION] Backup finished, but some files were NOT copied (see [ERROR] above). Fix the cause (free space, disk disconnected...) and run the backup again: it only copies what is missing."
     $msg_fat32_warn   = "[WARNING] The destination is FAT32, which does not accept files larger than 4 GB. These files will NOT be copied:"
     $msg_fat32_hint   = "          To copy them, use a disk/pen formatted as exFAT or NTFS."
+    $msg_read_errors  = "Folders that could NOT be read"
+    $msg_kept_old     = "Previous versions kept"
 } else {
     $msg_dst_inside   = "[ERRO] O destino do backup nao pode estar dentro da pasta de origem (nem o contrario). Escolhe outro local."
     $msg_root_label   = "(pasta principal)"
@@ -156,12 +158,18 @@ if ($lang -eq "en") {
     $msg_done_errors  = "[ATENCAO] A copia terminou, mas alguns ficheiros NAO foram copiados (ver [ERRO] acima). Resolve a causa (espaco livre, disco desligado...) e corre o backup outra vez: so copia o que falta."
     $msg_fat32_warn   = "[AVISO] O destino esta em FAT32, que nao aceita ficheiros com mais de 4 GB. Estes ficheiros NAO vao ser copiados:"
     $msg_fat32_hint   = "        Para os copiar, usa um disco/pen formatado em exFAT ou NTFS."
+    $msg_read_errors  = "Pastas que NAO se conseguiram ler"
+    $msg_kept_old     = "Versoes anteriores guardadas"
 }
 
 # --- Selecionar pastas ---
 $defaultSource = Join-Path $root "Fotos"
 $src = Select-FolderDialog $msg_select_source $defaultSource
 if (-not $src) { Write-Host $msg_cancel; pause; exit }
+# Se foi escolhida a pasta "Album" em vez de "Album\Fotos", usar a Fotos que esta la dentro
+# (senao o backup ficava com outra estrutura e voltava a copiar tudo)
+$srcFotos = Join-Path $src "Fotos"
+if (Test-Path -LiteralPath $srcFotos -PathType Container) { $src = $srcFotos }
 
 $dst = Select-FolderDialog $msg_select_dest
 if (-not $dst) { Write-Host $msg_cancel; pause; exit }
@@ -224,7 +232,8 @@ $startTime = Get-Date
 # Um ficheiro e copiado se nao existir no destino, ou se o tamanho ou a data
 # de modificacao forem diferentes (tolerancia de 2s; a diferenca de exatamente
 # 1h causada pela mudanca de hora em pens FAT32 tambem e ignorada).
-$allSrcFiles = @(Get-ChildItem -LiteralPath $src -Recurse -File -ErrorAction SilentlyContinue)
+$readErrors  = @()
+$allSrcFiles = @(Get-ChildItem -LiteralPath $src -Recurse -File -ErrorAction SilentlyContinue -ErrorVariable readErrors)
 $totalSrc    = $allSrcFiles.Count
 
 $groups  = @{}   # pasta relativa -> lista de ficheiros a copiar
@@ -333,6 +342,8 @@ if ($totalFilesToCopy -gt 0) {
 $filesTotalCopied = 0
 $sizeTotalCopied  = 0
 $filesFailed      = 0
+$keptOld          = 0
+$keepRoot         = Join-Path $dstFull "_versoes_anteriores-old_versions"
 $globalIndex      = 0
 $groupIndex       = 0
 
@@ -377,14 +388,36 @@ foreach ($relDir in $groupKeys) {
             $filesFailed++
             continue
         }
+        # Ficheiro novo: copia-se diretamente. Se ja ha uma copia no backup, escreve-se primeiro
+        # num temporario e so se troca no fim: a copia antiga nunca fica em risco.
+        $destFile = Join-Path $dstDir $file.Name
+        $exists   = Test-Path -LiteralPath $destFile -PathType Leaf
+        $writeTo  = if ($exists) { Join-Path $dstDir "~localbum.tmp" } else { $destFile }
         try {
-            $destFile = Join-Path $dstDir $file.Name
-            Copy-Item -LiteralPath $file.FullName -Destination $destFile -Force -ErrorAction Stop
+            Copy-Item -LiteralPath $file.FullName -Destination $writeTo -Force -ErrorAction Stop
+            if ($exists) {
+                # Com OUTRO tamanho, a versao antiga fica guardada: se o original se estragou
+                # (0 KB, cortado...), nao se perde a boa
+                $old = Get-Item -LiteralPath $destFile -Force
+                if ($old.Length -gt 0 -and $old.Length -ne $file.Length) {
+                    $keepDir = if ($relDir) { Join-Path $keepRoot $relDir } else { $keepRoot }
+                    [void][System.IO.Directory]::CreateDirectory($keepDir)
+                    $keepName = "{0}__{1}{2}" -f [System.IO.Path]::GetFileNameWithoutExtension($file.Name),
+                                [DateTime]::Now.ToString("yyyyMMdd-HHmmss", [System.Globalization.CultureInfo]::InvariantCulture), $file.Extension
+                    Move-Item -LiteralPath $destFile -Destination (Join-Path $keepDir $keepName) -Force -ErrorAction Stop
+                    $keptOld++
+                }
+                Move-Item -LiteralPath $writeTo -Destination $destFile -Force -ErrorAction Stop
+            }
             $filesTotalCopied++
             $sizeTotalCopied += $file.Length
         } catch {
             Write-Host "    $msg_copy_error`: $($file.Name) - $($_.Exception.Message)" -ForegroundColor Red
             $filesFailed++
+            # Nao deixar no backup um ficheiro copiado so a meio
+            if ((Test-Path -LiteralPath $writeTo) -and (-not $exists -or (Test-Path -LiteralPath $destFile))) {
+                Remove-Item -LiteralPath $writeTo -Force -ErrorAction SilentlyContinue
+            }
         }
     }
     [System.Console]::Out.Flush()
@@ -397,6 +430,21 @@ if ($totalFilesToCopy -eq 0) {
     Write-Host "  $msg_skipping" -ForegroundColor Green
 }
 
+# --- Guardar tambem o config.ini (titulo do album e data de nascimento) ---
+# E o unico ficheiro fora de Fotos que nao se recria sozinho. Miniaturas e
+# caches (_frozen.flag, _cache_mes.json) ficam de fora: a opcao [2] refa-las.
+if (Test-Path -LiteralPath $iniPath) {
+    try {
+        $iniCopy = Join-Path $dstFull "config.ini"
+        Copy-Item -LiteralPath $iniPath -Destination $iniCopy -Force -ErrorAction Stop
+        # No backup fica visivel, para se dar por ele quando for preciso restaurar
+        [System.IO.File]::SetAttributes($iniCopy, [System.IO.FileAttributes]::Normal)
+    } catch {
+        Write-Host "    $msg_copy_error`: config.ini - $($_.Exception.Message)" -ForegroundColor Red
+        $filesFailed++
+    }
+}
+
 $elapsed        = (Get-Date) - $startTime
 $foldersSkipped = $allDirs.Count - $totalGroups
 
@@ -407,13 +455,19 @@ Write-Host "══════════════════════�
 Write-Host "  $msg_folders_copied`:          $totalGroups"
 Write-Host "  $msg_unchanged`:        $foldersSkipped"
 Write-Host "  $msg_files_copied`:        $filesTotalCopied"
+if ($keptOld -gt 0) {
+    Write-Host "  $msg_kept_old`: $keptOld -> $keepRoot" -ForegroundColor Yellow
+}
+if ($readErrors.Count -gt 0) {
+    Write-Host "  $msg_read_errors`: $($readErrors.Count) -> $($readErrors[0].TargetObject)" -ForegroundColor Red
+}
 if ($filesFailed -gt 0) {
     Write-Host "  $msg_failed`:     $filesFailed" -ForegroundColor Red
 }
 Write-Host "  $msg_size_copied`:         $('{0:N0}' -f ($sizeTotalCopied / 1MB)) MB"
 Write-Host ("  {0}:        {1}h {2}m {3}s" -f $msg_time_elapsed, [int][math]::Floor($elapsed.TotalHours), $elapsed.Minutes, $elapsed.Seconds)
 Write-Host ""
-if ($filesFailed -gt 0) {
+if ($filesFailed -gt 0 -or $readErrors.Count -gt 0) {
     Write-Host $msg_done_errors -ForegroundColor Red
 } else {
     Write-Host $msg_done -ForegroundColor Green
