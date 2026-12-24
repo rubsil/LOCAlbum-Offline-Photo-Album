@@ -1,11 +1,33 @@
 # 📸 LOCAlbum – Offline Photo Album  
-### 🚀 v1.6.1 — Smart Update + Safe Backup Edition
+### 🚀 v1.6.2 — Smart Update + Safe Backup Edition
 
 [![LOCAlbum Logo](https://i.imgur.com/2r820LY.png)](https://i.imgur.com/2r820LY.png)
 
 ---
 
-## 🆕 Novidades da versão 1.6.1 / What's new in v1.6.1
+## 🆕 Novidades da versão 1.6.2 / What's new in v1.6.2
+
+🇵🇹
+- 🛟 **Nenhuma foto fica para trás** — fotos diferentes com o mesmo nome (sem data) deixam de se perder; o Organizador mostra no fim quantas copiou, quantas já existiam, o que ficou de fora e o que falhou.
+- 🧬 **Duplicados a sério** — ficheiros com o mesmo conteúdo são ignorados mesmo que tenham nomes diferentes, dentro do mesmo mês.
+- ⚡ **Organizar muito mais rápido** quando as fotos não têm a data no nome (iPhone, câmaras).
+- 🎥 **Vídeos do iPhone** com a data e hora reais da gravação (antes podia aparecer a data da exportação).
+- 🖼️ **Mais formatos** — BMP, TIFF, AVIF, M4V, MPG e WMV; HEIC de alguns Samsung que não abriam; WebP/HEIC com extensão `.jpg` já não vão para a quarentena.
+- 💾 **Backup** — inclui o `config.ini` e, se uma foto mudar ou se estragar, guarda a versão anterior em vez de a substituir.
+- 📱 **Álbum** — miniaturas sempre no mês certo; apresentação que não para nos vídeos; aviso claro quando o navegador não abre um formato; idade certa no dia de anos.
+
+🇬🇧
+- 🛟 **No photo left behind** — different photos with the same name (undated) are no longer lost; the Organizer ends with a summary of what was copied, already there, left out or failed.
+- 🧬 **Real duplicate detection** — files with the same content are skipped even if their names differ, within the same month.
+- ⚡ **Much faster organizing** when photos have no date in their name (iPhone, cameras).
+- 🎥 **iPhone videos** use the real recording date and time (it could be the export date before).
+- 🖼️ **More formats** — BMP, TIFF, AVIF, M4V, MPG and WMV; HEIC photos from some Samsung phones that did not open; WebP/HEIC files named `.jpg` are no longer quarantined.
+- 💾 **Backup** — includes `config.ini` and, if a photo changes or gets damaged, keeps the previous version instead of replacing it.
+- 📱 **Album** — thumbnails always follow the right month; the slideshow no longer stops at videos; clear message when the browser cannot open a format; correct age on birthdays.
+
+---
+
+## Versão 1.6.1 / v1.6.1
 
 🇵🇹
 - ⚡ **Atualização rápida inteligente** — a opção **[2] → [A]** deteta sozinha as pastas que mudaram (fotos novas, apagadas ou renomeadas, mesmo à mão no Explorador) e só analisa essas. A **[B]** fica só para quando algo parecer errado.
@@ -64,9 +86,9 @@ Perfect for parents capturing their children's growth and memories.
 
 🇵🇹 **Passos**
 
-1. 📦 **Descarrega o projeto completo** através do botão verde **“Code → Download ZIP”** no topo da página e extrai-o **para a raiz de um disco ou pen USB**  
-   _(ex.: `C:\Album\` ou `E:\Album\`)_.  
-   > ⚠️ **Importante:** recomenda-se a raiz do disco. Funciona noutras pastas, **desde que o caminho não tenha `[` `]` nem `!`** (o Windows PowerShell não consegue correr scripts a partir daí — o Manager avisa se for o caso).
+1. 📦 **Descarrega o projeto completo** através do botão verde **“Code → Download ZIP”** no topo da página e extrai-o **para uma pasta do disco ou para uma pen/disco USB**  
+   _(ex.: `C:\LOCAlbum\Album\` ou `E:\Album\`)_.  
+   > ⚠️ **Importante:** no disco `C:` **não uses `C:\Album\`**: o álbum é gravado ao lado da pasta `Album`, e o Windows não deixa criar ficheiros diretamente em `C:\`. O caminho também **não pode ter `[` `]` nem `!`** (o Windows PowerShell não consegue correr scripts a partir daí — o Manager avisa se for o caso).
 
 2. ▶️ **Executa o ficheiro** `LOCALBUM - Manager.bat`.  
    - Este é agora o **único ficheiro necessário**: todas as funções estão reunidas aqui.  
@@ -90,7 +112,8 @@ Perfect for parents capturing their children's growth and memories.
   > ⚡ A partir da segunda execução será quase instantâneo graças ao sistema de **pastas congeladas** — só processa pastas que mudaram.  
   > Ao correr escolhes **[A] Rápida** (deteta sozinha o que mudou — usa sempre esta) ou **[B] Completa** (volta a analisar tudo — só se algo parecer errado).
 - **[3]** repõe o projeto ao estado original, **sem apagar as tuas fotos**.  
-- **[4]** faz uma cópia de segurança incremental de **todas as tuas fotos e vídeos** (incluindo as sem data) para uma pasta `LOCAlbum-Backup` no destino escolhido — recomendada para o disco externo/pen USB seguirem a regra 3-2-1. As miniaturas e o HTML não são copiados: recriam-se com a opção [2]. O backup nunca apaga nada no destino.  
+- **[4]** faz uma cópia de segurança incremental de **todas as tuas fotos e vídeos** (incluindo as sem data) para uma pasta `LOCAlbum-Backup` no destino escolhido — recomendada para o disco externo/pen USB seguirem a regra 3-2-1. Inclui também o `config.ini` (título e data de nascimento). As miniaturas e o HTML não são copiados: recriam-se com a opção [2]. O backup nunca apaga nada no destino; se uma foto mudar, a versão antiga fica em `_versoes_anteriores-old_versions`.  
+  > ♻️ **Para restaurar:** copia as pastas do backup para `Album\Fotos`, o `config.ini` para `Album`, e corre a opção **[2]**.  
 - **[i]** mostra ajuda e instruções.
 
 4. 💾 O ficheiro `Ver album.html` será criado automaticamente **ao lado da pasta `Album/`.**
@@ -104,9 +127,9 @@ Perfect for parents capturing their children's growth and memories.
 
 🇬🇧 **Steps**
 
-1. 📦 **Download the full project** using the green **“Code → Download ZIP”** button at the top of this page and extract it **to the root of a drive or USB stick**  
-   _(e.g., `C:\Album\` or `E:\Album\`)_.  
-   > ⚠️ **Important:** the drive root is recommended. Other folders work too, **as long as the path has no `[` `]` or `!`** (Windows PowerShell cannot run scripts from there — the Manager warns you if so).
+1. 📦 **Download the full project** using the green **“Code → Download ZIP”** button at the top of this page and extract it **to a folder on your disk or to a USB stick/drive**  
+   _(e.g., `C:\LOCAlbum\Album\` or `E:\Album\`)_.  
+   > ⚠️ **Important:** on the `C:` drive **do not use `C:\Album\`**: the album is saved next to the `Album` folder, and Windows does not allow files to be created directly in `C:\`. The path also **must not contain `[` `]` or `!`** (Windows PowerShell cannot run scripts from there — the Manager warns you if so).
 
 2. ▶️ **Run the file** `LOCALBUM - Manager.bat`.  
    - This is now the **only file you need** — all functions are unified here.  
@@ -130,7 +153,8 @@ Perfect for parents capturing their children's growth and memories.
   > ⚡ From the second run onwards, updates are nearly instant thanks to the **frozen folders** system — only folders that changed are rescanned.  
   > When you run it you choose **[A] Quick** (detects what changed by itself — always use this one) or **[B] Full** (analyses everything again — only if something looks wrong).
 - **[3]** resets the project to its original state, **without deleting your photos**.  
-- **[4]** creates an incremental backup of **all your photos and videos** (including undated ones) into a `LOCAlbum-Backup` folder at the destination you choose — recommended for your external drive/USB stick as part of a 3-2-1 strategy. Thumbnails and the HTML are not copied: option [2] recreates them. The backup never deletes anything at the destination.  
+- **[4]** creates an incremental backup of **all your photos and videos** (including undated ones) into a `LOCAlbum-Backup` folder at the destination you choose — recommended for your external drive/USB stick as part of a 3-2-1 strategy. It also includes `config.ini` (title and birthdate). Thumbnails and the HTML are not copied: option [2] recreates them. The backup never deletes anything at the destination; if a photo changes, the old version is kept in `_versoes_anteriores-old_versions`.  
+  > ♻️ **To restore:** copy the backup folders into `Album\Fotos`, `config.ini` into `Album`, and run option **[2]**.  
 - **[i]** displays help and instructions.
 
 4. 💾 The file `View album.html` will be automatically created **next to the `Album/` folder.**
@@ -152,7 +176,7 @@ X:
                    ├── _frozen.flag    (oculto / hidden — criado automaticamente)
                    └── _cache_mes.json (oculto / hidden — criado automaticamente)
       ├── Thumbnails (oculto / hidden) ← (criado automaticamente / automatically created)
-      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC / JPG copies of HEIC photos
+      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC e TIFF / JPG copies of HEIC and TIFF photos
       ├── config.ini (oculto / hidden)
       ├── exiftool.exe + exiftool_files (ocultos / hidden)
       ├── ffmpeg.exe (oculto / hidden)
@@ -198,7 +222,7 @@ X:
                    ├── _frozen.flag    (oculto / hidden — criado automaticamente)
                    └── _cache_mes.json (oculto / hidden — criado automaticamente)
       ├── Thumbnails (oculto / hidden) ← (criado automaticamente / automatically created)
-      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC / JPG copies of HEIC photos
+      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC e TIFF / JPG copies of HEIC and TIFF photos
       ├── config.ini (oculto / hidden)
       ├── exiftool.exe + exiftool_files (ocultos / hidden)
       ├── ffmpeg.exe (oculto / hidden)
@@ -257,7 +281,7 @@ X:
                    ├── _frozen.flag    (oculto / hidden — criado automaticamente)
                    └── _cache_mes.json (oculto / hidden — criado automaticamente)
       ├── Thumbnails (oculto / hidden) ← (criado automaticamente / automatically created)
-      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC / JPG copies of HEIC photos
+      ├── Converted (oculto / hidden) ← cópias JPG das fotos HEIC e TIFF / JPG copies of HEIC and TIFF photos
       ├── config.ini (oculto / hidden)
       ├── exiftool.exe + exiftool_files (ocultos / hidden)
       ├── ffmpeg.exe (oculto / hidden)
