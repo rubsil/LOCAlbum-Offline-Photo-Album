@@ -1,11 +1,25 @@
 # 📸 LOCAlbum – Offline Photo Album  
-### 🚀 v1.6.2 — Smart Update + Safe Backup Edition
+### 🚀 v1.6.3 — Smart Update + Safe Backup Edition
 
 [![LOCAlbum Logo](https://i.imgur.com/2r820LY.png)](https://i.imgur.com/2r820LY.png)
 
 ---
 
-## 🆕 Novidades da versão 1.6.2 / What's new in v1.6.2
+## 🆕 Novidades da versão 1.6.3 / What's new in v1.6.3
+
+🇵🇹
+- ⚡ **Atualizar o álbum é mais rápido** — ao re-analisar tudo (opção **[B]** ou a primeira vez depois de atualizar o LOCAlbum), as fotos que já têm miniatura não voltam a ser abertas por inteiro.
+- 📊 **Barra de progresso mais fluida** — avança por tempo, em vez de andar aos saltos; a pasta das fotos sem data também passa a ter barra.
+- 🔎 **Datas lidas em grupo** — quando nem o nome nem a foto dizem a data, os ficheiros são lidos em blocos, em vez de um a um.
+
+🇬🇧
+- ⚡ **Faster album updates** — when re-analysing everything (option **[B]** or the first run after updating LOCAlbum), photos that already have a thumbnail are no longer fully opened again.
+- 📊 **Smoother progress bar** — it advances by time instead of jumping; the undated photos folder now has a bar too.
+- 🔎 **Dates read in groups** — when neither the name nor the photo itself gives a date, files are read in blocks instead of one by one.
+
+---
+
+## Versão 1.6.2 / v1.6.2
 
 🇵🇹
 - 🛟 **Nenhuma foto fica para trás** — fotos diferentes com o mesmo nome (sem data) deixam de se perder; o Organizador mostra no fim quantas copiou, quantas já existiam, o que ficou de fora e o que falhou.
