@@ -365,6 +365,79 @@ function Get-MediaFiles([string]$Dir) {
 }
 
 # =================================================
+# Função: data pelo nome do ficheiro (é sempre a primeira a ser tentada)
+# =================================================
+$namePatterns = @(
+    # Com hora (prioridade máxima)
+    'PXL_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
+    'MVIMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
+    'PANO_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
+    'Screenshot_(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})',
+    'IMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
+    'VID_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
+    '(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})',
+    # "WhatsApp Image 2025-08-06 at 14.23.11", "Captura de ecra 2025-08-06 142311"
+    '(\d{4})-(\d{2})-(\d{2})(?: at | às | as |[ _-])(\d{2})[.-]?(\d{2})[.-]?(\d{2})(?!\d)',
+    # Sem hora (fallback)
+    'PXL_(\d{4})(\d{2})(\d{2})_',
+    'MVIMG_(\d{4})(\d{2})(\d{2})',
+    'PANO_(\d{4})(\d{2})(\d{2})',
+    'Screenshot_(\d{4})(\d{2})(\d{2})',
+    'IMG_(\d{4})(\d{2})(\d{2})',
+    'IMG-(\d{4})(\d{2})(\d{2})-WA',
+    'IMG-(\d{4})(\d{2})(\d{2})',
+    'VID_(\d{4})(\d{2})(\d{2})',
+    'VID-(\d{4})(\d{2})(\d{2})-WA',
+    'VID-(\d{4})(\d{2})(\d{2})',
+    'PTT-(\d{4})(\d{2})(\d{2})-WA',
+    'GOPR(\d{4})(\d{2})(\d{2})',
+    'GH(\d{4})(\d{2})(\d{2})',
+    'DSC_(\d{4})(\d{2})(\d{2})',
+    'DSC\d+_(\d{4})(\d{2})(\d{2})',
+    'photo_(\d{4})-(\d{2})-(\d{2})',
+    'video_(\d{4})-(\d{2})-(\d{2})',
+    'signal-(\d{4})-(\d{2})-(\d{2})',
+    '(\d{4})(\d{2})(\d{2})[_-]',
+    '(\d{4})[-_](\d{2})[-_](\d{2})',
+    '(\d{4})(\d{2})(\d{2})'
+)
+function Get-DateFromName([string]$FileName) {
+    $nameNoExt = [IO.Path]::GetFileNameWithoutExtension($FileName)
+    foreach ($pat in $namePatterns) {
+        if ($nameNoExt -match $pat) {
+            try {
+                $yr=[int]$matches[1]; $mo=[int]$matches[2]; $dy=[int]$matches[3]
+                if ($yr -ge 1970 -and $yr -le 2100 -and $mo -ge 1 -and $mo -le 12 -and $dy -ge 1 -and $dy -le 31) {
+                    if ($matches[4] -and $matches[5] -and $matches[6]) {
+                        $hh=[int]$matches[4]; $mm=[int]$matches[5]; $ss=[int]$matches[6]
+                        if ($hh -le 23 -and $mm -le 59 -and $ss -le 59) {
+                            return (Get-Date -Year $yr -Month $mo -Day $dy -Hour $hh -Minute $mm -Second $ss).ToString("yyyy-MM-dd HH:mm:ss")
+                        }
+                    }
+                    return (Get-Date -Year $yr -Month $mo -Day $dy).ToString("yyyy-MM-dd")
+                }
+            } catch {}
+        }
+    }
+    return $null
+}
+
+# =================================================
+# Função: barra de progresso
+# =================================================
+# Actualiza por tempo (4 vezes por segundo) e nao por numero de fotos: assim anda sempre
+# de seguida, quer as fotos sejam rapidas ou lentas, sem atrasar a analise.
+$barClock = [System.Diagnostics.Stopwatch]::StartNew()
+$barLast  = -1000
+function Show-Bar([int]$Done, [int]$Total, [string]$FileName) {
+    if ($Total -le 0 -or ($barClock.ElapsedMilliseconds - $script:barLast) -lt 250) { return }
+    $pct = [int][Math]::Min(100, [Math]::Floor(100 * $Done / $Total))
+    Write-Progress -Activity "$msg_processing ($pct%)" -Status "$Done / $Total ($pct%)" `
+                   -CurrentOperation $FileName -PercentComplete $pct
+    $script:barLast = $barClock.ElapsedMilliseconds
+}
+
+# =================================================
 # Função: data pelo exiftool
 # =================================================
 # O caminho vai num .txt em UTF-8 para funcionar com emojis nos nomes. A ordem importa:
@@ -381,6 +454,37 @@ function Get-ExifToolDate([string]$Path) {
                     Select-Object -First 1
         if ($found) { return ([string]$found).Trim() }
     } catch {}
+    return $null
+}
+
+# So e usado quando nem o nome nem a propria foto dizem a data. Arrancar o exiftool custa
+# muito mais do que ler um ficheiro, por isso le logo as 50 seguintes na mesma situacao.
+$exifDateOf = @{}    # caminho completo -> data ("" = o exiftool nao encontrou nenhuma)
+function Get-ExifToolDateFast([string]$Path, $Queue) {
+    if (-not $exifDateOf.ContainsKey($Path)) {
+        $block = New-Object System.Collections.Generic.List[string]
+        $block.Add($Path)
+        foreach ($q in $Queue) {
+            if ($block.Count -ge 50) { break }
+            if ($q -ne $Path -and -not $exifDateOf.ContainsKey($q)) { $block.Add($q) }
+        }
+        try {
+            [System.IO.File]::WriteAllLines($exifArgFile, $block.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
+            $json = @(& $exiftoolExe -q -q -j -charset filename=utf8 -DateTimeOriginal -CreationDate -CreateDate `
+                        -MediaCreateDate -TrackCreateDate -d "%Y-%m-%d %H:%M:%S" "-@" $exifArgFile 2>$null) -join "`n"
+            $objs = $json | ConvertFrom-Json
+            foreach ($o in $objs) {
+                $found = ""
+                foreach ($tag in @('DateTimeOriginal','CreationDate','CreateDate','MediaCreateDate','TrackCreateDate')) {
+                    if ([string]$o.$tag -match '^(19[7-9]|2\d\d)\d-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$') { $found = [string]$o.$tag; break }
+                }
+                $exifDateOf[([string]$o.SourceFile).Replace('/', '\')] = $found
+            }
+        } catch {}
+        # Se o bloco falhou para esta foto, tenta-se so com ela
+        if (-not $exifDateOf.ContainsKey($Path)) { $exifDateOf[$Path] = [string](Get-ExifToolDate $Path) }
+    }
+    if ($exifDateOf[$Path]) { return $exifDateOf[$Path] }
     return $null
 }
 
@@ -620,6 +724,16 @@ function Get-RealImageType([string]$Path) {
 }
 
 # =================================================
+# Função: nome da miniatura
+# =================================================
+# So os .jpg ficam com o nome simples; os outros levam a extensao
+# (IMG_1.HEIC.jpg), senao IMG_1.JPG e IMG_1.HEIC partilhavam a miniatura
+function Get-ThumbName([string]$FileName) {
+    if ([IO.Path]::GetExtension($FileName) -eq ".jpg") { return [IO.Path]::GetFileNameWithoutExtension($FileName) + ".jpg" }
+    return $FileName + ".jpg"
+}
+
+# =================================================
 # Função: normalizar pastas (remover acentos)
 # =================================================
 function Normalize-Name($name) {
@@ -669,7 +783,6 @@ foreach ($af in $allFiles) {
     $parts = $rel.Split([char]'\')
     if ($parts.Count -ne 3 -and $foldersToIgnore -notcontains $parts[0].Trim()) { $stray += $rel }
 }
-$lastPctZ1  = -1
 $processed  = 0
 $fromCache  = 0
 $recomputed = 0
@@ -769,11 +882,13 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
         }
 
         # ── SCAN NORMAL ──────────────────────────────────────
-        Get-MediaFiles $monthDir | Sort-Object Name | ForEach-Object {
+        $exifQueue  = $null
+        $monthFiles = @(Get-MediaFiles $monthDir | Sort-Object Name)
+        foreach ($file in $monthFiles) {
 
-            $file = $_
             $processed++
             $name      = $file.Name
+            Show-Bar $processed $totalFiles $name
             $fileKey   = "$yearFolder/$monthFolder/$name"
             $lastWrite = $file.LastWriteTimeUtc.Ticks
             $ext       = $file.Extension.ToLower()
@@ -794,7 +909,20 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 # Testa se o ficheiro é uma imagem e se consegue ser lido sem dar erro.
                 # NOTA: .webp NAO entra aqui: o System.Drawing do Windows nao sabe ler
                 # WebP, por isso todas as .webp (validas) iam parar a quarentena.
+                $thumbItem = $null
                 if ($ext -in @(".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif")) {
+                    $thumbItem = Get-Item -LiteralPath (Join-Path $thumbRoot "$yearFolder\$normMonth\$(Get-ThumbName $name)") -Force -ErrorAction SilentlyContinue
+                }
+                if ($thumbItem -and $thumbItem.LastWriteTimeUtc.Ticks -ge $lastWrite) {
+                    # Ja tem miniatura actual, logo ja se conseguiu abrir: basta ver o tipo
+                    # (abrir a foto inteira outra vez e o que mais demorava na re-analise)
+                    $realType = Get-RealImageType $file.FullName
+                    if ($realType -eq "ilegivel") {
+                        $monthOk = $false
+                        Write-Host "  [AVISO] Nao foi possivel ler agora (aberta noutro programa?): $($file.Name)" -ForegroundColor Yellow
+                    }
+                }
+                elseif ($ext -in @(".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".gif")) {
                     try {
                         $testImg = [System.Drawing.Image]::FromFile($file.FullName)
                         $testImg.Dispose()
@@ -831,22 +959,9 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 } catch {
                     Write-Host "  [ERRO] Falha ao mover o ficheiro corrompido: $($file.Name)" -ForegroundColor Red
                 }
-                return # Salta este ficheiro e continua para o próximo do loop
+                continue # Salta este ficheiro e continua para o próximo do loop
             }
             # ==================================================================
-
-            if ($totalFiles -gt 0) {
-                $pctZ1 = [int][Math]::Min(100, [Math]::Floor(100 * $processed / $totalFiles))
-                # Actualiza a barra so quando a % muda (ou a cada 25 ficheiros):
-                # no PowerShell 5.1 actualizar a cada ficheiro torna tudo mais lento
-                if ($pctZ1 -ne $lastPctZ1 -or ($processed % 25) -eq 0) {
-                    Write-Progress -Activity "$msg_processing ($pctZ1%)" `
-                                    -Status "$processed / $totalFiles ($pctZ1%)" `
-                                    -CurrentOperation $file.Name `
-                                    -PercentComplete $pctZ1
-                    $lastPctZ1 = $pctZ1
-                }
-            }
 
             $photoDate = $null
             if ($known) {
@@ -855,61 +970,7 @@ Get-ChildItem -LiteralPath $_.FullName -Directory | Sort-Object Name | ForEach-O
                 $fromCache++
             }
             else {
-$nameNoExt = [IO.Path]::GetFileNameWithoutExtension($name)
-
-$patterns = @(
-                    # Com hora (prioridade máxima)
-                    'PXL_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
-                    'MVIMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
-                    'PANO_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
-                    'Screenshot_(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})',
-                    'IMG_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
-                    'VID_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})',
-                    '(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})',
-                    # "WhatsApp Image 2025-08-06 at 14.23.11", "Captura de ecra 2025-08-06 142311"
-                    '(\d{4})-(\d{2})-(\d{2})(?: at | às | as |[ _-])(\d{2})[.-]?(\d{2})[.-]?(\d{2})(?!\d)',
-                    # Sem hora (fallback)
-                    'PXL_(\d{4})(\d{2})(\d{2})_',
-                    'MVIMG_(\d{4})(\d{2})(\d{2})',
-                    'PANO_(\d{4})(\d{2})(\d{2})',
-                    'Screenshot_(\d{4})(\d{2})(\d{2})',
-                    'IMG_(\d{4})(\d{2})(\d{2})',
-                    'IMG-(\d{4})(\d{2})(\d{2})-WA',
-                    'IMG-(\d{4})(\d{2})(\d{2})',
-                    'VID_(\d{4})(\d{2})(\d{2})',
-                    'VID-(\d{4})(\d{2})(\d{2})-WA',
-                    'VID-(\d{4})(\d{2})(\d{2})',
-                    'PTT-(\d{4})(\d{2})(\d{2})-WA',
-                    'GOPR(\d{4})(\d{2})(\d{2})',
-                    'GH(\d{4})(\d{2})(\d{2})',
-                    'DSC_(\d{4})(\d{2})(\d{2})',
-                    'DSC\d+_(\d{4})(\d{2})(\d{2})',
-                    'photo_(\d{4})-(\d{2})-(\d{2})',
-                    'video_(\d{4})-(\d{2})-(\d{2})',
-                    'signal-(\d{4})-(\d{2})-(\d{2})',
-                    '(\d{4})(\d{2})(\d{2})[_-]',
-                    '(\d{4})[-_](\d{2})[-_](\d{2})',
-                    '(\d{4})(\d{2})(\d{2})'
-                )
-
-foreach ($pat in $patterns) {
-                    if ($nameNoExt -match $pat) {
-                        try {
-                            $yr=[int]$matches[1]; $mo=[int]$matches[2]; $dy=[int]$matches[3]
-                            if ($yr -ge 1970 -and $yr -le 2100 -and $mo -ge 1 -and $mo -le 12 -and $dy -ge 1 -and $dy -le 31) {
-                                if ($matches[4] -and $matches[5] -and $matches[6]) {
-                                    $hh=[int]$matches[4]; $mm=[int]$matches[5]; $ss=[int]$matches[6]
-                                    if ($hh -le 23 -and $mm -le 59 -and $ss -le 59) {
-                                        $photoDate = (Get-Date -Year $yr -Month $mo -Day $dy -Hour $hh -Minute $mm -Second $ss).ToString("yyyy-MM-dd HH:mm:ss")
-                                        break
-                                    }
-                                }
-                                $photoDate = (Get-Date -Year $yr -Month $mo -Day $dy).ToString("yyyy-MM-dd")
-                                break
-                            }
-                        } catch {}
-                    }
-                }
+                $photoDate = Get-DateFromName $name
 
                 if (-not $photoDate -and $videoExts -notcontains $ext) {
                     # (fechar sempre a foto: antes ficava bloqueada quando nao tinha data EXIF)
@@ -932,7 +993,17 @@ foreach ($pat in $patterns) {
                     }
                 }
 
-                if (-not $photoDate -and $exiftoolExe) { $photoDate = Get-ExifToolDate $file.FullName }
+                if (-not $photoDate -and $exiftoolExe) { 
+                    if ($null -eq $exifQueue) {
+                        # Fotos e videos deste mes que tambem nao tem data no nome
+                        $exifQueue = @($monthFiles | Where-Object {
+                            $k = "$yearFolder/$monthFolder/$($_.Name)"
+                            -not ($cache.ContainsKey($k) -and $cache[$k].lastWrite -eq $_.LastWriteTimeUtc.Ticks) -and
+                            -not (Get-DateFromName $_.Name)
+                        } | ForEach-Object { $_.FullName })
+                    }
+                    $photoDate = Get-ExifToolDateFast $file.FullName $exifQueue
+                }
 
                 if (-not $photoDate) {
                     $monthMap = @{
@@ -960,9 +1031,7 @@ $photoDate = "$yearFolder-$monthNum-01"
             }
 
             $thumbDir  = Join-Path $thumbRoot "$yearFolder\$normMonth"
-            # So os .jpg ficam com o nome simples; os outros levam a extensao
-            # (IMG_1.HEIC.jpg), senao IMG_1.JPG e IMG_1.HEIC partilhavam a miniatura
-            $thumbName = if ($ext -eq ".jpg") { [IO.Path]::GetFileNameWithoutExtension($name) + ".jpg" } else { $name + ".jpg" }
+            $thumbName = Get-ThumbName $name
             $thumbFull = Join-Path $thumbDir $thumbName
             $thumbRel  = "Album/Thumbnails/$yearFolder/$normMonth/$thumbName"
 
@@ -1026,7 +1095,6 @@ $photoDate = "$yearFolder-$monthNum-01"
     }
 }
 
-Write-Progress -Activity $msg_processing -Completed
 if (Test-Path -LiteralPath $exifArgFile) { Remove-Item -LiteralPath $exifArgFile -Force -ErrorAction SilentlyContinue }
 
 # =================================================
@@ -1068,7 +1136,10 @@ if ($noDateDirs.Count -gt 0) {
 
     $manifest[$specialYear][$specialMonth] = [System.Collections.Generic.List[object]]::new()
 
+    $noDateDone = 0
     foreach ($file in $noDateFiles) {
+        $noDateDone++
+        Show-Bar $noDateDone $noDateFiles.Count $file.Name
         
         # 2. Se atingir o limite de fotos (ou passar para a outra pasta sem data, que pode
         #    ter nomes repetidos), fecha este bloco e abre a "Parte" seguinte
@@ -1136,6 +1207,8 @@ if ($noDateDirs.Count -gt 0) {
     }
     Write-Host "  [SEM DATA] Dividido automaticamente em $chunkIndex parte(s) dentro de '$specialYear'"
 }
+
+Write-Progress -Activity $msg_processing -Completed
 
 # =================================================
 # Finalizar processamento → guardar cache
